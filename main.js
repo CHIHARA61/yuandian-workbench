@@ -1998,7 +1998,7 @@ function buildExportPayload(data, scopeInput = {}, options = {}) {
     format: DATABASE_EXPORT_FORMAT,
     formatVersion: DATABASE_FORMAT_VERSION,
     exportedAt: now.toISOString(),
-    source: { pluginId: "yuandian-workbench", pluginVersion: trimStr(options.pluginVersion) || "1.0.0" },
+    source: { pluginId: "yuandian-workbench", pluginVersion: trimStr(options.pluginVersion) || "1.0.1" },
     scope,
     counts: summarizeData(exportData),
     data: exportData

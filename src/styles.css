@@ -50,8 +50,11 @@
 
 /* ---------------------------------- 视图 ---------------------------------- */
 
+.workspace-leaf-content .view-content.yd-view {
+  padding: 0;
+}
+
 .yd-view {
-  padding: 0 !important;
   background: var(--background-primary);
 }
 
@@ -259,8 +262,8 @@
   top: 50%;
   transform: translateY(-50%);
   display: none;
-  width: 30px !important;
-  height: 30px !important;
+  width: 30px;
+  height: 30px;
   color: var(--yd-muted);
 }
 
@@ -1923,14 +1926,14 @@
     flex: 1 1 calc(50% - 8px);
   }
 
-  .yd-filter-select {
+  .yd-workbench select.yd-filter-select {
     flex: 1;
     min-width: 0;
-    max-width: none !important;
+    max-width: none;
   }
 
-  .yd-clear-btn {
-    margin-left: 0 !important;
+  .yd-workbench .yd-clear-btn {
+    margin-left: 0;
   }
 
   .modal.yd-modal .modal-title {
@@ -1944,10 +1947,10 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .yd-workbench *,
-  .modal.yd-modal * {
-    scroll-behavior: auto !important;
-    transition: none !important;
-    animation: none !important;
+  .yd-workbench.yd-workbench.yd-workbench *,
+  .modal.yd-modal.yd-modal.yd-modal * {
+    scroll-behavior: auto;
+    transition: none;
+    animation: none;
   }
 }
