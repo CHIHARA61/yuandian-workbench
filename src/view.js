@@ -30,9 +30,16 @@ import {
 } from './modals.js';
 import { ExportDatabaseModal, ImportDatabaseModal } from './database-modals.js';
 import {
+  formatCardCopy,
+  formatCommentaryCopy,
+  formatNoteCopy,
+  formatReadingCopy,
+} from './copy.js';
+import {
   actionButton,
   appendHighlighted,
   clear,
+  copyTextToClipboard,
   excerpt,
   h,
   icon,
@@ -528,7 +535,7 @@ export class WorkbenchView extends ItemView {
         action: 'add-commentary',
         dataset: { passageId: passage.id },
         cls: 'yd-card-action',
-        title: '为这一句添加注（人名、书名、页码）',
+        title: '为这一句添加注（人名、书名、出版社、出版时间、页码）',
         ariaLabel: '添加注',
       }),
       actionButton({
@@ -539,6 +546,11 @@ export class WorkbenchView extends ItemView {
         cls: 'yd-card-action',
         title: '为这一句添加自己的按（日期、项目主题）',
         ariaLabel: '添加按',
+      }),
+      iconButton('copy', '复制整个句块（含原文、注、按及出处）', {
+        action: 'copy-passage',
+        dataset: { passageId: passage.id },
+        cls: 'yd-card-icon',
       }),
       iconButton('pencil', '编辑篇目与句号', {
         action: 'edit-passage-meta',
@@ -601,6 +613,10 @@ export class WorkbenchView extends ItemView {
       h(
         'div',
         { cls: 'yd-item-actions' },
+        iconButton('copy', '复制此版本原典（含版本、出处与原文）', {
+          action: 'copy-reading',
+          dataset: { passageId: passage.id, readingId: reading.id },
+        }),
         iconButton('pencil', '编辑此版本原文', {
           action: 'edit-reading',
           dataset: { passageId: passage.id, readingId: reading.id },
@@ -675,6 +691,7 @@ export class WorkbenchView extends ItemView {
         h(
           'div',
           { cls: 'yd-item-actions' },
+          iconButton('copy', '复制这条注（含出处与注文）', { action: 'copy-commentary', dataset: { commentaryId: commentary.id } }),
           iconButton('pencil', '编辑这条注', { action: 'edit-commentary', dataset: { commentaryId: commentary.id } }),
           iconButton('trash-2', '删除这条注', {
             action: 'delete-commentary',
@@ -726,6 +743,7 @@ export class WorkbenchView extends ItemView {
         h(
           'div',
           { cls: 'yd-item-actions' },
+          iconButton('copy', '复制这条按（含日期、主题与按文）', { action: 'copy-note', dataset: { noteId: note.id } }),
           iconButton('pencil', '编辑这条按', { action: 'edit-note', dataset: { noteId: note.id } }),
           iconButton('trash-2', '删除这条按', {
             action: 'delete-note',
@@ -1008,7 +1026,7 @@ export class WorkbenchView extends ItemView {
     if (!commentary) return;
     const ok = await confirmAction(this.app, {
       title: '删除这条注？',
-      message: `将删除 ${commentary.author} 的注及出处信息（书名、页码）。`,
+      message: `将删除 ${commentary.author} 的注及出处信息（书名、出版社、出版时间、页码）。`,
       detail: excerpt(commentary.content, 90),
       confirmLabel: '删除注',
     });
@@ -1037,6 +1055,53 @@ export class WorkbenchView extends ItemView {
     } catch (error) {
       new Notice(error?.message || String(error));
     }
+  }
+
+  /* ---------------------------- 复制 ---------------------------- */
+
+  async copyWithFeedback(getText, successMessage) {
+    try {
+      const text = getText();
+      if (!text) throw new Error('没有可复制的内容');
+      const copied = await copyTextToClipboard(text);
+      if (!copied) throw new Error('无法写入剪贴板，请检查系统剪贴板权限');
+      new Notice(successMessage);
+    } catch (error) {
+      new Notice(`复制失败：${error?.message || String(error)}`);
+    }
+  }
+
+  async copyPassage(passageId) {
+    await this.copyWithFeedback(() => {
+      const card = this.lastResult?.cards?.find((item) => item.passage.id === passageId);
+      if (!card) throw new Error('找不到要复制的句块');
+      return formatCardCopy(card);
+    }, '已复制整个句块');
+  }
+
+  async copyReading(passageId, readingId) {
+    await this.copyWithFeedback(() => {
+      const passage = getPassage(this.data, passageId);
+      const reading = passage?.readings.find((item) => item.id === readingId);
+      if (!reading) throw new Error('找不到要复制的原文');
+      return formatReadingCopy({ ...reading, edition: getEdition(this.data, reading.editionId) });
+    }, '已复制原典（含版本与出处）');
+  }
+
+  async copyCommentary(commentaryId) {
+    await this.copyWithFeedback(() => {
+      const commentary = this.data.commentaries.find((item) => item.id === commentaryId);
+      if (!commentary) throw new Error('找不到要复制的注');
+      return formatCommentaryCopy(commentary);
+    }, '已复制注（含出处）');
+  }
+
+  async copyNote(noteId) {
+    await this.copyWithFeedback(() => {
+      const note = this.data.notes.find((item) => item.id === noteId);
+      if (!note) throw new Error('找不到要复制的按');
+      return formatNoteCopy(note);
+    }, '已复制按（含日期与主题）');
   }
 
   /* ---------------------------- 事件分发 ---------------------------- */
@@ -1106,6 +1171,18 @@ export class WorkbenchView extends ItemView {
         break;
       case 'delete-note':
         this.confirmDeleteNote(dataset.noteId);
+        break;
+      case 'copy-passage':
+        void this.copyPassage(dataset.passageId);
+        break;
+      case 'copy-reading':
+        void this.copyReading(dataset.passageId, dataset.readingId);
+        break;
+      case 'copy-commentary':
+        void this.copyCommentary(dataset.commentaryId);
+        break;
+      case 'copy-note':
+        void this.copyNote(dataset.noteId);
         break;
       default:
         break;

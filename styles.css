@@ -69,6 +69,16 @@
   line-height: 1.6;
   text-align: left;
   background: var(--yd-bg);
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.yd-workbench button,
+.yd-workbench .yd-scope,
+.yd-workbench .yd-card-actions,
+.yd-workbench .yd-item-actions {
+  -webkit-user-select: none;
+  user-select: none;
 }
 
 .yd-workbench *,

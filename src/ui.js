@@ -131,3 +131,34 @@ export function excerpt(value, max = 46) {
 export function passageRef(passage) {
   return `《${passage.work}》· ${passage.chapter} · 第 ${passage.sentenceNo} 句`;
 }
+
+/** 写入系统剪贴板：优先用异步 Clipboard API，不可用时退回临时文本域选中复制。 */
+export async function copyTextToClipboard(text) {
+  const value = String(text ?? '');
+  try {
+    if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      await navigator.clipboard.writeText(value);
+      return true;
+    }
+  } catch {
+    // 某些环境会拒绝 Clipboard API，这里继续尝试传统方式。
+  }
+  let area = null;
+  try {
+    if (typeof document.execCommand !== 'function') return false;
+    area = document.createElement('textarea');
+    area.value = value;
+    area.setAttribute('readonly', '');
+    area.setAttribute('aria-hidden', 'true');
+    Object.assign(area.style, { position: 'fixed', top: '0', left: '-9999px', opacity: '0', pointerEvents: 'none' });
+    document.body.appendChild(area);
+    area.focus();
+    area.select();
+    area.setSelectionRange(0, value.length);
+    return document.execCommand('copy');
+  } catch {
+    return false;
+  } finally {
+    if (area) area.remove();
+  }
+}
