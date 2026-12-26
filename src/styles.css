@@ -1610,6 +1610,13 @@
   font-variant-numeric: tabular-nums;
 }
 
+.yd-db-secondary {
+  color: var(--yd-accent-text);
+  font-size: 12px;
+  font-weight: 550;
+  line-height: 1.7;
+}
+
 .yd-db-meta,
 .yd-db-groups,
 .yd-db-path {

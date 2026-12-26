@@ -1837,6 +1837,13 @@ var import_obsidian3 = require("obsidian");
 var DATABASE_EXPORT_FORMAT = "yuandian-workbench-database";
 var DATABASE_FORMAT_VERSION = 1;
 var EXPORT_FOLDER = "原典注疏导出";
+var SECONDARY_MODES = ["all", "commentary", "note", "none"];
+var SECONDARY_LABELS = {
+  all: "全部导出（原典 + 注 + 按）",
+  commentary: "只导出注（原典 + 注，不含按）",
+  note: "只导出按（原典 + 按，不含注）",
+  none: "都不导出（仅原典版本，不含注和按）"
+};
 function clone(value) {
   return JSON.parse(JSON.stringify(value));
 }
@@ -1928,6 +1935,9 @@ function compactTimestamp(now = /* @__PURE__ */ new Date()) {
 }
 function buildExportPayload(data, scopeInput = {}, options = {}) {
   const now = options.now instanceof Date ? options.now : /* @__PURE__ */ new Date();
+  const secondary = SECONDARY_MODES.includes(options.secondary) ? options.secondary : "all";
+  const includeCommentaries = secondary === "all" || secondary === "commentary";
+  const includeNotes = secondary === "all" || secondary === "note";
   if (!data || !Array.isArray(data.passages) || data.passages.length === 0) {
     throw new Error("当前工作台还没有可导出的内容");
   }
@@ -1991,14 +2001,15 @@ function buildExportPayload(data, scopeInput = {}, options = {}) {
   const exportData = {
     editions: data.editions.filter((edition) => usedEditionIds.has(edition.id)).map(clone),
     passages: selected.map(clone),
-    commentaries: data.commentaries.filter((commentary) => passageIds.has(commentary.passageId)).map(clone),
-    notes: data.notes.filter((note) => passageIds.has(note.passageId)).map(clone)
+    commentaries: includeCommentaries ? data.commentaries.filter((commentary) => passageIds.has(commentary.passageId)).map(clone) : [],
+    notes: includeNotes ? data.notes.filter((note) => passageIds.has(note.passageId)).map(clone) : []
   };
   const payload = {
     format: DATABASE_EXPORT_FORMAT,
     formatVersion: DATABASE_FORMAT_VERSION,
     exportedAt: now.toISOString(),
-    source: { pluginId: "yuandian-workbench", pluginVersion: trimStr(options.pluginVersion) || "1.0.1" },
+    source: { pluginId: "yuandian-workbench", pluginVersion: trimStr(options.pluginVersion) || "1.1.0" },
+    includes: { commentaries: includeCommentaries, notes: includeNotes },
     scope,
     counts: summarizeData(exportData),
     data: exportData
@@ -2007,6 +2018,11 @@ function buildExportPayload(data, scopeInput = {}, options = {}) {
 }
 function exportFileBaseName(payload, now = /* @__PURE__ */ new Date()) {
   const scope = payload?.scope || { type: "all" };
+  const includes = payload?.includes && typeof payload.includes === "object" ? payload.includes : { commentaries: true, notes: true };
+  let secondarySuffix = "";
+  if (!includes.commentaries && !includes.notes) secondarySuffix = "-仅原典";
+  else if (!includes.commentaries) secondarySuffix = "-仅按";
+  else if (!includes.notes) secondarySuffix = "-仅注";
   let component = "全部";
   if (scope.type === "work") {
     component = sanitizeFileComponent(scope.work);
@@ -2022,7 +2038,7 @@ function exportFileBaseName(payload, now = /* @__PURE__ */ new Date()) {
       component = `选句${passages.length}句`;
     }
   }
-  return `原典注疏-${component}-${compactTimestamp(now)}`;
+  return `原典注疏-${component}${secondarySuffix}-${compactTimestamp(now)}`;
 }
 function validateDatabaseExport(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
@@ -2104,6 +2120,7 @@ function validateDatabaseExport(raw) {
     format: DATABASE_EXPORT_FORMAT,
     formatVersion: DATABASE_FORMAT_VERSION,
     exportedAt: typeof raw.exportedAt === "string" ? raw.exportedAt : "",
+    includes: raw.includes && typeof raw.includes === "object" && !Array.isArray(raw.includes) ? { commentaries: Boolean(raw.includes.commentaries), notes: Boolean(raw.includes.notes) } : null,
     scope,
     data: incoming
   };
@@ -2314,6 +2331,13 @@ function formatDatabaseCounts(counts) {
 function makeOption(value, label) {
   return h("option", { text: label, attrs: { value } });
 }
+function formatIncludedParts(includes) {
+  if (!includes) return "";
+  if (includes.commentaries && includes.notes) return "原典 + 注 + 按";
+  if (includes.commentaries) return "原典 + 注";
+  if (includes.notes) return "原典 + 按";
+  return "仅原典版本";
+}
 var ExportDatabaseModal = class extends FormModal {
   constructor(app, plugin, options = {}) {
     super(app, plugin, { ...options, title: "导出数据库" });
@@ -2332,7 +2356,7 @@ var ExportDatabaseModal = class extends FormModal {
     }
     this.introEl = h("div", {
       cls: "yd-db-intro",
-      text: "导出成可移植的 JSON 数据库文件。另一个原典注疏工作台可以在“导入数据库”里直接读入。选中一句时，会连同它的全部原典版本、全部注和全部按一起导出。"
+      text: "导出成可移植的 JSON 数据库文件。另一个原典注疏工作台可以在“导入数据库”里直接读入。先选导出的原典范围，再选是否带上每句下面的注和按。"
     });
     form.appendChild(this.introEl);
     this.scopeSelect = h("select", { cls: "yd-select", attrs: { "aria-label": "导出范围" } });
@@ -2343,6 +2367,13 @@ var ExportDatabaseModal = class extends FormModal {
     form.appendChild(this.field("导出范围", this.scopeSelect, {
       required: true,
       hint: "按原典导出整部书的全部篇目；按篇目导出其中一篇；按句选择可勾选任意若干句。"
+    }));
+    this.secondarySelect = h("select", { cls: "yd-select", attrs: { "aria-label": "次级内容" } });
+    for (const mode of SECONDARY_MODES) this.secondarySelect.appendChild(makeOption(mode, SECONDARY_LABELS[mode]));
+    this.secondarySelect.value = "all";
+    form.appendChild(this.field("次级内容", this.secondarySelect, {
+      required: true,
+      hint: "原典版本始终导出。这里决定每句下面的注、按带不带：可以全部导出、只带注、只带按，或都不带（仅原典）。"
     }));
     const works = getWorks(data);
     this.workSelect = h("select", { cls: "yd-select", attrs: { "aria-label": "导出原典" } });
@@ -2382,6 +2413,7 @@ var ExportDatabaseModal = class extends FormModal {
       this.previewEl
     ));
     this.scopeSelect.addEventListener("change", () => this.onScopeTypeChange());
+    this.secondarySelect.addEventListener("change", () => this.updatePreview());
     this.workSelect.addEventListener("change", () => this.onWorkChange());
     this.chapterSelect.addEventListener("change", () => {
       this.selectedSentenceIds.clear();
@@ -2525,7 +2557,8 @@ var ExportDatabaseModal = class extends FormModal {
         const now = /* @__PURE__ */ new Date();
         const { payload, payloadFileName } = buildExportPayload(this.plugin.data, scope, {
           now,
-          pluginVersion: this.plugin.manifest?.version
+          pluginVersion: this.plugin.manifest?.version,
+          secondary: this.secondarySelect.value
         });
         this.currentPayload = payload;
         this.previewEl.appendChild(
@@ -2533,6 +2566,7 @@ var ExportDatabaseModal = class extends FormModal {
             "div",
             { cls: "yd-export-card" },
             h("div", { cls: "yd-db-preview-title", text: `将导出：${payload.scope.label}` }),
+            h("div", { cls: "yd-db-secondary", text: `次级内容：${SECONDARY_LABELS[this.secondarySelect.value]}` }),
             h("div", { cls: "yd-db-counts", text: formatDatabaseCounts(payload.counts) }),
             h("div", { cls: "yd-db-groups", text: `包含：${describeDataGroups(payload.data).join("；")}` }),
             h("div", {
@@ -2554,7 +2588,8 @@ var ExportDatabaseModal = class extends FormModal {
       const now = /* @__PURE__ */ new Date();
       const { payload } = buildExportPayload(this.plugin.data, scope, {
         now,
-        pluginVersion: this.plugin.manifest?.version
+        pluginVersion: this.plugin.manifest?.version,
+        secondary: this.secondarySelect.value
       });
       const file = await this.plugin.writeDatabaseExport(payload, now);
       new import_obsidian3.Notice(`已导出：${file.path}（${payload.counts.passages} 句）`);
@@ -2699,6 +2734,9 @@ var ImportDatabaseModal = class extends FormModal {
       text: `导出时间：${formatDateTime(incoming.exportedAt)} · 来源文件：${this.sourceFileName}`
     }));
     fileCard.appendChild(h("div", { cls: "yd-db-counts", text: formatDatabaseCounts(counts) }));
+    if (incoming.includes) {
+      fileCard.appendChild(h("div", { cls: "yd-db-meta", text: `附带内容：${formatIncludedParts(incoming.includes)}` }));
+    }
     fileCard.appendChild(h("div", { cls: "yd-db-groups", text: `包含：${describeDataGroups(incomingData).join("；")}` }));
     this.previewEl.appendChild(fileCard);
     const plan = h("div", { cls: ["yd-db-plan", mode === "replace" && "is-danger"] });

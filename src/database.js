@@ -13,6 +13,13 @@ import {
 export const DATABASE_EXPORT_FORMAT = 'yuandian-workbench-database';
 export const DATABASE_FORMAT_VERSION = 1;
 export const EXPORT_FOLDER = '原典注疏导出';
+export const SECONDARY_MODES = ['all', 'commentary', 'note', 'none'];
+export const SECONDARY_LABELS = {
+  all: '全部导出（原典 + 注 + 按）',
+  commentary: '只导出注（原典 + 注，不含按）',
+  note: '只导出按（原典 + 按，不含注）',
+  none: '都不导出（仅原典版本，不含注和按）',
+};
 
 function clone(value) {
   return JSON.parse(JSON.stringify(value));
@@ -125,10 +132,15 @@ export function compactTimestamp(now = new Date()) {
  *   { type: 'work', work }
  *   { type: 'chapter', work, chapter }
  *   { type: 'sentences', passageIds: [...] }
- * 导出范围包含每个所选句的全部版本原文、全部注和全部按，以及它们实际引用的版本信息。
+ * 原典版本始终导出。options.secondary 控制次级内容（每句下面的注、按）：
+ *   'all'（默认）原典 + 注 + 按；'commentary' 原典 + 注；'note' 原典 + 按；'none' 仅原典版本。
+ * 版本信息只保留所选句实际引用的条目。
  */
 export function buildExportPayload(data, scopeInput = {}, options = {}) {
   const now = options.now instanceof Date ? options.now : new Date();
+  const secondary = SECONDARY_MODES.includes(options.secondary) ? options.secondary : 'all';
+  const includeCommentaries = secondary === 'all' || secondary === 'commentary';
+  const includeNotes = secondary === 'all' || secondary === 'note';
   if (!data || !Array.isArray(data.passages) || data.passages.length === 0) {
     throw new Error('当前工作台还没有可导出的内容');
   }
@@ -197,15 +209,20 @@ export function buildExportPayload(data, scopeInput = {}, options = {}) {
   const exportData = {
     editions: data.editions.filter((edition) => usedEditionIds.has(edition.id)).map(clone),
     passages: selected.map(clone),
-    commentaries: data.commentaries.filter((commentary) => passageIds.has(commentary.passageId)).map(clone),
-    notes: data.notes.filter((note) => passageIds.has(note.passageId)).map(clone),
+    commentaries: includeCommentaries
+      ? data.commentaries.filter((commentary) => passageIds.has(commentary.passageId)).map(clone)
+      : [],
+    notes: includeNotes
+      ? data.notes.filter((note) => passageIds.has(note.passageId)).map(clone)
+      : [],
   };
 
   const payload = {
     format: DATABASE_EXPORT_FORMAT,
     formatVersion: DATABASE_FORMAT_VERSION,
     exportedAt: now.toISOString(),
-    source: { pluginId: 'yuandian-workbench', pluginVersion: trimStr(options.pluginVersion) || '1.0.1' },
+    source: { pluginId: 'yuandian-workbench', pluginVersion: trimStr(options.pluginVersion) || '1.1.0' },
+    includes: { commentaries: includeCommentaries, notes: includeNotes },
     scope,
     counts: summarizeData(exportData),
     data: exportData,
@@ -216,6 +233,13 @@ export function buildExportPayload(data, scopeInput = {}, options = {}) {
 /** 导出文件名（不含目录和扩展名）；实际写入时若同秒重名会由插件追加 -2、-3。 */
 export function exportFileBaseName(payload, now = new Date()) {
   const scope = payload?.scope || { type: 'all' };
+  const includes = payload?.includes && typeof payload.includes === 'object'
+    ? payload.includes
+    : { commentaries: true, notes: true };
+  let secondarySuffix = '';
+  if (!includes.commentaries && !includes.notes) secondarySuffix = '-仅原典';
+  else if (!includes.commentaries) secondarySuffix = '-仅按';
+  else if (!includes.notes) secondarySuffix = '-仅注';
   let component = '全部';
   if (scope.type === 'work') {
     component = sanitizeFileComponent(scope.work);
@@ -231,7 +255,7 @@ export function exportFileBaseName(payload, now = new Date()) {
       component = `选句${passages.length}句`;
     }
   }
-  return `原典注疏-${component}-${compactTimestamp(now)}`;
+  return `原典注疏-${component}${secondarySuffix}-${compactTimestamp(now)}`;
 }
 
 /**
@@ -326,6 +350,9 @@ export function validateDatabaseExport(raw) {
     format: DATABASE_EXPORT_FORMAT,
     formatVersion: DATABASE_FORMAT_VERSION,
     exportedAt: typeof raw.exportedAt === 'string' ? raw.exportedAt : '',
+    includes: raw.includes && typeof raw.includes === 'object' && !Array.isArray(raw.includes)
+      ? { commentaries: Boolean(raw.includes.commentaries), notes: Boolean(raw.includes.notes) }
+      : null,
     scope,
     data: incoming,
   };

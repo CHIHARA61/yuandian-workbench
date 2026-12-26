@@ -3,6 +3,8 @@ import { FormModal } from './modals.js';
 import { getChapters, getPassagesSorted, getWorks, trimStr } from './model.js';
 import {
   EXPORT_FOLDER,
+  SECONDARY_LABELS,
+  SECONDARY_MODES,
   applyDatabaseImport,
   buildExportPayload,
   describeDataGroups,
@@ -32,6 +34,14 @@ function makeOption(value, label) {
   return h('option', { text: label, attrs: { value } });
 }
 
+function formatIncludedParts(includes) {
+  if (!includes) return '';
+  if (includes.commentaries && includes.notes) return '原典 + 注 + 按';
+  if (includes.commentaries) return '原典 + 注';
+  if (includes.notes) return '原典 + 按';
+  return '仅原典版本';
+}
+
 /* ------------------------------------------------------------------ */
 /* 导出数据库                                                          */
 /* ------------------------------------------------------------------ */
@@ -55,7 +65,7 @@ export class ExportDatabaseModal extends FormModal {
     }
     this.introEl = h('div', {
       cls: 'yd-db-intro',
-      text: '导出成可移植的 JSON 数据库文件。另一个原典注疏工作台可以在“导入数据库”里直接读入。选中一句时，会连同它的全部原典版本、全部注和全部按一起导出。',
+      text: '导出成可移植的 JSON 数据库文件。另一个原典注疏工作台可以在“导入数据库”里直接读入。先选导出的原典范围，再选是否带上每句下面的注和按。',
     });
     form.appendChild(this.introEl);
 
@@ -67,6 +77,14 @@ export class ExportDatabaseModal extends FormModal {
     form.appendChild(this.field('导出范围', this.scopeSelect, {
       required: true,
       hint: '按原典导出整部书的全部篇目；按篇目导出其中一篇；按句选择可勾选任意若干句。',
+    }));
+
+    this.secondarySelect = h('select', { cls: 'yd-select', attrs: { 'aria-label': '次级内容' } });
+    for (const mode of SECONDARY_MODES) this.secondarySelect.appendChild(makeOption(mode, SECONDARY_LABELS[mode]));
+    this.secondarySelect.value = 'all';
+    form.appendChild(this.field('次级内容', this.secondarySelect, {
+      required: true,
+      hint: '原典版本始终导出。这里决定每句下面的注、按带不带：可以全部导出、只带注、只带按，或都不带（仅原典）。',
     }));
 
     const works = getWorks(data);
@@ -112,6 +130,7 @@ export class ExportDatabaseModal extends FormModal {
     ));
 
     this.scopeSelect.addEventListener('change', () => this.onScopeTypeChange());
+    this.secondarySelect.addEventListener('change', () => this.updatePreview());
     this.workSelect.addEventListener('change', () => this.onWorkChange());
     this.chapterSelect.addEventListener('change', () => {
       this.selectedSentenceIds.clear();
@@ -268,6 +287,7 @@ export class ExportDatabaseModal extends FormModal {
         const { payload, payloadFileName } = buildExportPayload(this.plugin.data, scope, {
           now,
           pluginVersion: this.plugin.manifest?.version,
+          secondary: this.secondarySelect.value,
         });
         this.currentPayload = payload;
         this.previewEl.appendChild(
@@ -275,6 +295,7 @@ export class ExportDatabaseModal extends FormModal {
             'div',
             { cls: 'yd-export-card' },
             h('div', { cls: 'yd-db-preview-title', text: `将导出：${payload.scope.label}` }),
+            h('div', { cls: 'yd-db-secondary', text: `次级内容：${SECONDARY_LABELS[this.secondarySelect.value]}` }),
             h('div', { cls: 'yd-db-counts', text: formatDatabaseCounts(payload.counts) }),
             h('div', { cls: 'yd-db-groups', text: `包含：${describeDataGroups(payload.data).join('；')}` }),
             h('div', {
@@ -298,6 +319,7 @@ export class ExportDatabaseModal extends FormModal {
       const { payload } = buildExportPayload(this.plugin.data, scope, {
         now,
         pluginVersion: this.plugin.manifest?.version,
+        secondary: this.secondarySelect.value,
       });
       const file = await this.plugin.writeDatabaseExport(payload, now);
       new Notice(`已导出：${file.path}（${payload.counts.passages} 句）`);
@@ -458,6 +480,9 @@ export class ImportDatabaseModal extends FormModal {
       text: `导出时间：${formatDateTime(incoming.exportedAt)} · 来源文件：${this.sourceFileName}`,
     }));
     fileCard.appendChild(h('div', { cls: 'yd-db-counts', text: formatDatabaseCounts(counts) }));
+    if (incoming.includes) {
+      fileCard.appendChild(h('div', { cls: 'yd-db-meta', text: `附带内容：${formatIncludedParts(incoming.includes)}` }));
+    }
     fileCard.appendChild(h('div', { cls: 'yd-db-groups', text: `包含：${describeDataGroups(incomingData).join('；')}` }));
     this.previewEl.appendChild(fileCard);
 

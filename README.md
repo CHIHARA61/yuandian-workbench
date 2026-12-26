@@ -14,7 +14,7 @@ The plugin interface is currently in Simplified Chinese.
 - **Sourced commentary** — attach any number of commentaries by different scholars to the same sentence. Each commentary records the author, book title, publisher, publication year, page and text. Missing source fields are shown as “to be filled” rather than invented.
 - **Personal notes** — write your own notes with a date and a project theme, and filter the workbench by theme.
 - **Scoped search and filters** — search only the originals, only commentaries (including author, book, publisher, year and page), only personal notes, or everything. Combine with filters for work, chapter, edition and theme.
-- **Portable database export and import** — export the whole database, one work, one chapter, or any selected sentences with all their editions, commentaries and notes as a JSON file. Another Classics Workbench can import that file by merging it into the current data or replacing the current database.
+- **Portable database export and import** — export the whole database, one work, one chapter, or any selected sentences as a JSON file. Original readings are always included; a secondary-content option lets you also include both commentaries and notes, commentaries only, notes only, or neither. Another Classics Workbench can import that file by merging it into the current data or replacing the current database.
 
 ![Importing a database export](assets/screenshots/import-database.png)
 
@@ -41,7 +41,7 @@ Open the workbench from the ribbon icon or the command **打开原典注疏工�
 - **＋ 版本** on a card adds another edition's reading of that sentence.
 - **注** on a card adds a commentary. The source fields are **注者（人名）**, **书名**, **出版社**, **出版时间（年）**, **页码**, followed by **注文**. Only the author and commentary text are required; other fields can be completed later.
 - **按** on a card adds a personal note with a date and project theme.
-- **导出数据库** opens a scope chooser: whole database, one work, one chapter, or selected sentences. The preview shows what will be exported and where it will be saved (`原典注疏导出/` inside the vault).
+- **导出数据库** opens a scope chooser: whole database, one work, one chapter, or selected sentences. A **次级内容** selector then controls what is exported under the passages: **全部导出** (originals + commentaries + notes), **只导出注** (originals + commentaries), **只导出按** (originals + notes), or **都不导出** (originals/editions only). The preview updates counts, included sections and filename (`-仅注`, `-仅按`, `-仅原典` suffixes for filtered exports) and shows where the file will be saved (`原典注疏导出/` inside the vault).
 - **导入数据库** reads a JSON file exported by another Classics Workbench. It previews the incoming scope and the result before writing. **Merge** keeps existing content and fills in missing readings, commentaries and notes; **Replace** clears the current database after an explicit confirmation.
 
 Text is stored as plain text; the interface does not interpret HTML or Markdown inside stored content.
@@ -54,6 +54,7 @@ Exports are plain JSON with a format marker and version:
 {
   "format": "yuandian-workbench-database",
   "formatVersion": 1,
+  "includes": { "commentaries": true, "notes": false },
   "scope": { "type": "chapter", "work": "论语", "chapter": "学而" },
   "data": {
     "editions": [],
@@ -64,7 +65,7 @@ Exports are plain JSON with a format marker and version:
 }
 ```
 
-A selected sentence always includes every stored edition reading, every commentary and every personal note attached to that sentence. Files exported by version 0.2.0 (without `publisher` and `year` on commentaries) remain importable; the missing fields are treated as empty.
+A selected sentence always includes every stored edition reading. Commentaries and personal notes are included according to the chosen secondary-content option; the `includes` flags record the choice. The import preview reads these flags and shows the incoming counts, so replacing the database with an originals-only export makes clear that existing commentaries and notes will be cleared, while merging never deletes existing annotations. Files exported before `includes` existed are treated as containing both sections; files from version 0.2.0 without `publisher` and `year` remain importable with those fields treated as empty.
 
 ## Data and privacy
 

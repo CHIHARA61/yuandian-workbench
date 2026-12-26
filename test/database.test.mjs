@@ -84,6 +84,7 @@ test('buildExportPayload：全部范围包含所有原典、版本、注、按�
   assert.equal(payload.formatVersion, DATABASE_FORMAT_VERSION);
   assert.equal(payload.exportedAt, fixedNow().toISOString());
   assert.equal(payload.source.pluginId, 'yuandian-workbench');
+  assert.deepEqual(payload.includes, { commentaries: true, notes: true });
   assert.deepEqual(payload.counts, { works: 2, passages: 6, editions: 3, readings: 7, commentaries: 4, notes: 4 });
   assert.deepEqual(payload.scope, { type: 'all', label: '全部数据库', work: null, chapter: null, passages: [] });
   assert.equal(payloadFileName, '原典注疏-全部-20261226-140509.json');
@@ -182,6 +183,110 @@ test('buildExportPayload：空范围与非法选择给出明确报错', () => {
   assert.throws(() => buildExportPayload(data, { type: 'chapter', work: '道德经', chapter: '第九章' }), /没有可导出的句子/);
   assert.throws(() => buildExportPayload(data, { type: 'sentences', passageIds: [] }), /至少勾选一句/);
   assert.throws(() => buildExportPayload(data, { type: 'sentences', passageIds: ['not-exist'] }), /所选句子不在当前数据库/);
+});
+
+test('次级内容范围：全部导出 / 只导出注 / 只导出按 / 都不导出，影响数据、计数与文件名', () => {
+  const data = fixture();
+  const chapter = (secondary) => buildExportPayload(
+    data,
+    { type: 'chapter', work: '道德经', chapter: '第一章' },
+    { now: fixedNow(), secondary },
+  );
+
+  const all = chapter('all').payload;
+  assert.deepEqual(all.includes, { commentaries: true, notes: true });
+  assert.equal(chapter('all').payloadFileName, '原典注疏-道德经-第一章-20261226-140509.json', '默认全部导出的文件名不变');
+  assert.deepEqual(all.counts, { works: 1, passages: 3, editions: 2, readings: 4, commentaries: 3, notes: 2 });
+
+  const onlyComments = chapter('commentary');
+  assert.deepEqual(onlyComments.payload.includes, { commentaries: true, notes: false });
+  assert.deepEqual(onlyComments.payload.counts, { works: 1, passages: 3, editions: 2, readings: 4, commentaries: 3, notes: 0 });
+  assert.equal(onlyComments.payload.data.passages.length, 3, '原典句始终保留');
+  assert.equal(onlyComments.payload.data.passages[0].readings.length, 2, '原典版本始终保留');
+  assert.equal(onlyComments.payload.data.commentaries.length, 3, '注全部保留');
+  assert.deepEqual(onlyComments.payload.data.notes, [], '按被排除');
+  assert.equal(onlyComments.payloadFileName, '原典注疏-道德经-第一章-仅注-20261226-140509.json');
+
+  const onlyNotes = chapter('note');
+  assert.deepEqual(onlyNotes.payload.includes, { commentaries: false, notes: true });
+  assert.deepEqual(onlyNotes.payload.counts, { works: 1, passages: 3, editions: 2, readings: 4, commentaries: 0, notes: 2 });
+  assert.deepEqual(onlyNotes.payload.data.commentaries, [], '注被排除');
+  assert.equal(onlyNotes.payload.data.notes.length, 2, '按全部保留');
+  assert.ok(onlyNotes.payload.data.notes.every((n) => n.theme === '老子·道论'));
+  assert.equal(onlyNotes.payloadFileName, '原典注疏-道德经-第一章-仅按-20261226-140509.json');
+
+  const originalsOnly = chapter('none');
+  assert.deepEqual(originalsOnly.payload.includes, { commentaries: false, notes: false });
+  assert.deepEqual(originalsOnly.payload.counts, { works: 1, passages: 3, editions: 2, readings: 4, commentaries: 0, notes: 0 });
+  assert.deepEqual(originalsOnly.payload.data.commentaries, []);
+  assert.deepEqual(originalsOnly.payload.data.notes, []);
+  assert.equal(originalsOnly.payload.data.passages.length, 3);
+  assert.equal(originalsOnly.payload.data.editions.length, 2);
+  assert.equal(originalsOnly.payloadFileName, '原典注疏-道德经-第一章-仅原典-20261226-140509.json');
+
+  // 未知的次级内容值回退为“全部导出”，旧文件没有 includes 时文件名不加后缀
+  assert.deepEqual(chapter('bogus').payload.includes, { commentaries: true, notes: true });
+  assert.equal(chapter('bogus').payloadFileName, '原典注疏-道德经-第一章-20261226-140509.json');
+  const legacy = JSON.parse(JSON.stringify(all));
+  delete legacy.includes;
+  assert.equal(exportFileBaseName(legacy, fixedNow()), '原典注疏-道德经-第一章-20261226-140509');
+
+  // 按句 + 只导出按：保留该句全部版本，只带该句的按
+  const p1 = findPassage(data, '道德经', '第一章', 1);
+  const sentenceNotes = buildExportPayload(data, { type: 'sentences', passageIds: [p1.id] }, { now: fixedNow(), secondary: 'note' });
+  assert.deepEqual(sentenceNotes.payload.includes, { commentaries: false, notes: true });
+  assert.deepEqual(sentenceNotes.payload.counts, { works: 1, passages: 1, editions: 2, readings: 2, commentaries: 0, notes: 1 });
+  assert.equal(sentenceNotes.payloadFileName, '原典注疏-道德经-第一章-第1句-仅按-20261226-140509.json');
+  assert.equal(sentenceNotes.payload.data.commentaries.length, 0);
+  assert.equal(sentenceNotes.payload.data.notes.length, 1);
+  assert.equal(sentenceNotes.payload.data.passages[0].readings.length, 2);
+
+  // 校验读入新的 includes，旧文件没有该字段时为 null
+  const validated = validateDatabaseExport(JSON.parse(JSON.stringify(onlyComments.payload)));
+  assert.deepEqual(validated.includes, { commentaries: true, notes: false });
+  assert.equal(validated.data.commentaries.length, 3);
+  assert.equal(validated.data.notes.length, 0);
+  assert.equal(validateDatabaseExport(legacy).includes, null);
+});
+
+test('只含原典的导出文件：导入空库只有原典；替换导入会清掉当前注按；合并不会删除现有注按', () => {
+  const source = fixture();
+  const originals = validateDatabaseExport(JSON.parse(JSON.stringify(
+    buildExportPayload(source, { type: 'chapter', work: '道德经', chapter: '第一章' }, { secondary: 'none' }).payload,
+  )));
+  // 导入空工作台：只有原典与版本
+  const target = createEmptyData();
+  const merged = applyDatabaseImport(target, originals.data, 'merge');
+  assert.equal(merged.added.passages, 3);
+  assert.equal(merged.added.readings, 4);
+  assert.equal(merged.added.commentaries, 0);
+  assert.equal(merged.added.notes, 0);
+  assert.equal(target.commentaries.length, 0);
+  assert.equal(target.notes.length, 0);
+  assert.equal(target.editions.length, 2);
+  assert.equal(findPassage(target, '道德经', '第一章', 1).readings.length, 2);
+
+  // 替换已有数据库：当前注按清空，只保留文件中的原典
+  const existing = fixture();
+  const replaced = applyDatabaseImport(existing, originals.data, 'replace');
+  assert.equal(replaced.added.commentaries, 0);
+  assert.equal(replaced.added.notes, 0);
+  assert.equal(existing.passages.length, 3);
+  assert.equal(existing.editions.length, 2);
+  assert.equal(existing.commentaries.length, 0);
+  assert.equal(existing.notes.length, 0);
+
+  // 合并到有注按的同内容库：原文/版本已在，注按不在合并中删除，也不产生变化
+  const rich = fixture();
+  const beforeComments = rich.commentaries.length;
+  const beforeNotes = rich.notes.length;
+  const noop = applyDatabaseImport(rich, originals.data, 'merge');
+  assert.equal(noop.added.passages, 0);
+  assert.equal(noop.added.readings, 0);
+  assert.equal(noop.added.commentaries, 0);
+  assert.equal(noop.added.notes, 0);
+  assert.equal(rich.commentaries.length, beforeComments);
+  assert.equal(rich.notes.length, beforeNotes);
 });
 
 test('validateDatabaseExport：接受导出文件并剔除未使用版本，其他文件类型被拒绝', () => {
