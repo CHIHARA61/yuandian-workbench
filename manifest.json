@@ -1,0 +1,10 @@
+{
+  "id": "yuandian-workbench",
+  "name": "Classics Workbench",
+  "version": "1.0.0",
+  "minAppVersion": "1.16.2",
+  "description": "Store and study classical Chinese texts with multiple editions, sourced commentary, personal notes, scoped search, and portable JSON export and import.",
+  "author": "CHIHARA61",
+  "authorUrl": "https://github.com/CHIHARA61",
+  "isDesktopOnly": false
+}

@@ -1,0 +1,3911 @@
+var __defProp = Object.defineProperty;
+var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
+var __getOwnPropNames = Object.getOwnPropertyNames;
+var __hasOwnProp = Object.prototype.hasOwnProperty;
+var __export = (target, all) => {
+  for (var name in all)
+    __defProp(target, name, { get: all[name], enumerable: true });
+};
+var __copyProps = (to, from, except, desc) => {
+  if (from && typeof from === "object" || typeof from === "function") {
+    for (let key of __getOwnPropNames(from))
+      if (!__hasOwnProp.call(to, key) && key !== except)
+        __defProp(to, key, { get: () => from[key], enumerable: !(desc = __getOwnPropDesc(from, key)) || desc.enumerable });
+  }
+  return to;
+};
+var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
+
+// src/main.js
+var main_exports = {};
+__export(main_exports, {
+  default: () => YuandianWorkbenchPlugin
+});
+module.exports = __toCommonJS(main_exports);
+var import_obsidian5 = require("obsidian");
+
+// src/model.js
+var SCHEMA_VERSION = 1;
+var VIEW_TYPE = "yuandian-workbench";
+var SCOPES = ["all", "original", "commentary", "note"];
+var SCOPE_LABELS = { all: "全文", original: "原典", commentary: "注", note: "按" };
+var uidCounter = 0;
+function uid(prefix = "id") {
+  const random = Math.random().toString(36).slice(2, 8);
+  return `${prefix}_${Date.now().toString(36)}_${(uidCounter++).toString(36)}_${random}`;
+}
+function isoNow() {
+  return (/* @__PURE__ */ new Date()).toISOString();
+}
+function todayISO(date = /* @__PURE__ */ new Date()) {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+function trimStr(value) {
+  return String(value ?? "").trim();
+}
+function text(value) {
+  return String(value ?? "");
+}
+function makeId(prefix, raw, fallback) {
+  const id = trimStr(raw);
+  return id || fallback || uid(prefix);
+}
+function collator() {
+  return new Intl.Collator("zh-Hans-CN", { numeric: true, sensitivity: "base" });
+}
+function createEmptyData() {
+  return {
+    schemaVersion: SCHEMA_VERSION,
+    settings: { autoOpen: true },
+    editions: [],
+    passages: [],
+    commentaries: [],
+    notes: []
+  };
+}
+function normalizeData(raw) {
+  const base = raw && typeof raw === "object" ? raw : {};
+  const fallbackNow = isoNow();
+  const editions = (Array.isArray(base.editions) ? base.editions : []).filter((item) => item && typeof item === "object").map((item) => ({
+    id: makeId("e", item.id),
+    work: trimStr(item.work),
+    name: trimStr(item.name),
+    citation: trimStr(item.citation)
+  })).filter((item) => item.work && item.name);
+  const passages = (Array.isArray(base.passages) ? base.passages : []).filter((item) => item && typeof item === "object").map((item) => {
+    const createdAt = trimStr(item.createdAt) || fallbackNow;
+    return {
+      id: makeId("p", item.id),
+      work: trimStr(item.work),
+      chapter: trimStr(item.chapter),
+      sentenceNo: Math.max(1, Math.floor(Number(item.sentenceNo) || 1)),
+      readings: (Array.isArray(item.readings) ? item.readings : []).filter((reading) => reading && typeof reading === "object").map((reading) => ({
+        id: makeId("r", reading.id),
+        editionId: trimStr(reading.editionId),
+        text: text(reading.text)
+      })).filter((reading) => reading.editionId && reading.text.trim()),
+      createdAt,
+      updatedAt: trimStr(item.updatedAt) || createdAt
+    };
+  }).filter((item) => item.work && item.chapter && item.readings.length > 0);
+  const commentaries = (Array.isArray(base.commentaries) ? base.commentaries : []).filter((item) => item && typeof item === "object").map((item) => {
+    const createdAt = trimStr(item.createdAt) || fallbackNow;
+    return {
+      id: makeId("c", item.id),
+      passageId: trimStr(item.passageId),
+      author: trimStr(item.author),
+      book: trimStr(item.book),
+      publisher: trimStr(item.publisher),
+      year: trimStr(item.year),
+      page: trimStr(item.page),
+      content: text(item.content),
+      createdAt,
+      updatedAt: trimStr(item.updatedAt) || createdAt
+    };
+  }).filter((item) => item.passageId && item.content.trim());
+  const notes = (Array.isArray(base.notes) ? base.notes : []).filter((item) => item && typeof item === "object").map((item) => {
+    const createdAt = trimStr(item.createdAt) || fallbackNow;
+    return {
+      id: makeId("n", item.id),
+      passageId: trimStr(item.passageId),
+      content: text(item.content),
+      date: trimStr(item.date) || todayISO(),
+      theme: trimStr(item.theme),
+      createdAt,
+      updatedAt: trimStr(item.updatedAt) || createdAt
+    };
+  }).filter((item) => item.passageId && item.content.trim());
+  return {
+    schemaVersion: SCHEMA_VERSION,
+    settings: { autoOpen: true, ...base.settings && typeof base.settings === "object" ? base.settings : {} },
+    editions,
+    passages,
+    commentaries,
+    notes
+  };
+}
+function getPassage(data, passageId) {
+  return data.passages.find((item) => item.id === passageId) || null;
+}
+function getEdition(data, editionId) {
+  return data.editions.find((item) => item.id === editionId) || null;
+}
+function getPassagesSorted(data) {
+  const compare = collator();
+  const workOrder = new Map([...new Set(data.passages.map((item) => item.work))].sort(compare.compare).map((work, index) => [work, index]));
+  const chapterOrder = /* @__PURE__ */ new Map();
+  for (const passage of data.passages) {
+    const key = `${passage.work}\0${passage.chapter}`;
+    if (!chapterOrder.has(key)) chapterOrder.set(key, chapterOrder.size);
+  }
+  return [...data.passages].sort((a, b) => {
+    const byWork = workOrder.get(a.work) - workOrder.get(b.work);
+    if (byWork !== 0) return byWork;
+    const byChapter = chapterOrder.get(`${a.work}\0${a.chapter}`) - chapterOrder.get(`${b.work}\0${b.chapter}`);
+    if (byChapter !== 0) return byChapter;
+    if (a.sentenceNo !== b.sentenceNo) return a.sentenceNo - b.sentenceNo;
+    return String(a.createdAt).localeCompare(String(b.createdAt));
+  });
+}
+function getWorks(data) {
+  const compare = collator();
+  return [...new Set(data.passages.map((item) => item.work))].sort(compare.compare);
+}
+function getChapters(data, work) {
+  const chapters = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const passage of data.passages) {
+    if (work && passage.work !== work) continue;
+    if (!seen.has(passage.chapter)) {
+      seen.add(passage.chapter);
+      chapters.push(passage.chapter);
+    }
+  }
+  return chapters;
+}
+function getEditions(data, work) {
+  const used = /* @__PURE__ */ new Set();
+  for (const passage of data.passages) {
+    for (const reading of passage.readings) used.add(reading.editionId);
+  }
+  return data.editions.filter((item) => item.work === work && used.has(item.id));
+}
+function getThemes(data) {
+  const compare = collator();
+  return [...new Set(data.notes.map((item) => item.theme).filter(Boolean))].sort(compare.compare);
+}
+function getStats(data) {
+  const usedEditions = /* @__PURE__ */ new Set();
+  for (const passage of data.passages) {
+    for (const reading of passage.readings) usedEditions.add(reading.editionId);
+  }
+  return {
+    works: getWorks(data).length,
+    passages: data.passages.length,
+    editions: data.editions.filter((item) => usedEditions.has(item.id)).length,
+    commentaries: data.commentaries.length,
+    notes: data.notes.length
+  };
+}
+function cleanupUnusedEditions(data) {
+  const used = /* @__PURE__ */ new Set();
+  for (const passage of data.passages) {
+    for (const reading of passage.readings) used.add(reading.editionId);
+  }
+  const before = data.editions.length;
+  data.editions = data.editions.filter((item) => used.has(item.id));
+  return before - data.editions.length;
+}
+function findPassage(data, work, chapter, sentenceNo) {
+  const w = trimStr(work);
+  const c = trimStr(chapter);
+  const n = Number(sentenceNo);
+  return data.passages.find((item) => item.work === w && item.chapter === c && item.sentenceNo === n) || null;
+}
+function nextSentenceNo(data, work, chapter) {
+  const w = trimStr(work);
+  const c = trimStr(chapter);
+  let max = 0;
+  for (const passage of data.passages) {
+    if (passage.work === w && passage.chapter === c) max = Math.max(max, passage.sentenceNo);
+  }
+  return max + 1;
+}
+function resolveEdition(data, work, { editionId = "", newName = "", newCitation = "" } = {}) {
+  const w = trimStr(work);
+  if (!w) throw new Error("请填写原典名称");
+  if (editionId) {
+    const existing = data.editions.find((item) => item.id === editionId && item.work === w);
+    if (!existing) throw new Error("所选版本不存在，请重新选择");
+    return existing;
+  }
+  const name = trimStr(newName);
+  if (!name) throw new Error("请选择已有版本，或填写新版本名称");
+  const citation = trimStr(newCitation);
+  let edition = data.editions.find((item) => item.work === w && item.name === name);
+  if (edition) {
+    if (!edition.citation && citation) edition.citation = citation;
+    return edition;
+  }
+  edition = { id: uid("e"), work: w, name, citation };
+  data.editions.push(edition);
+  return edition;
+}
+var ENDERS = /* @__PURE__ */ new Set(["。", "！", "？", "!", "?", "…"]);
+var CLOSERS = /* @__PURE__ */ new Set(["”", "’", "」", "』", "）", ")", "】", "》", "〉", '"', "'", "］", "]"]);
+function splitSentences(input, mode = "line") {
+  const normalized = text(input).replace(/\r\n?/g, "\n");
+  const lines = normalized.split("\n").map((line) => line.trim()).filter(Boolean);
+  if (mode !== "auto") return lines;
+  const sentences = [];
+  for (const line of lines) {
+    let buffer = "";
+    let index = 0;
+    while (index < line.length) {
+      const char = line[index];
+      buffer += char;
+      if (ENDERS.has(char)) {
+        while (index + 1 < line.length && ENDERS.has(line[index + 1])) {
+          index += 1;
+          buffer += line[index];
+        }
+        while (index + 1 < line.length && CLOSERS.has(line[index + 1])) {
+          index += 1;
+          buffer += line[index];
+        }
+        const piece = buffer.trim();
+        if (piece) sentences.push(piece);
+        buffer = "";
+      }
+      index += 1;
+    }
+    const tail = buffer.trim();
+    if (tail) sentences.push(tail);
+  }
+  return sentences;
+}
+function buildImportPlan(data, options = {}) {
+  const work = trimStr(options.work);
+  const chapter = trimStr(options.chapter);
+  const editionId = trimStr(options.editionId);
+  const mode = options.mode === "merge" ? "merge" : "append";
+  const overwrite = Boolean(options.overwrite);
+  const texts = (Array.isArray(options.texts) ? options.texts : []).map((item) => String(item ?? "").trim()).filter(Boolean);
+  const requestedStart = Math.floor(Number(options.startNo));
+  const startNo = mode === "merge" ? Number.isFinite(requestedStart) && requestedStart >= 1 ? requestedStart : 1 : nextSentenceNo(data, work, chapter);
+  const counts = { total: texts.length, create: 0, addReading: 0, overwrite: 0, skip: 0 };
+  const items = texts.map((sentence, offset) => {
+    const sentenceNo = startNo + offset;
+    const existing = findPassage(data, work, chapter, sentenceNo);
+    let action = "create";
+    let readingId = null;
+    if (existing) {
+      const same = editionId ? existing.readings.find((reading) => reading.editionId === editionId) : null;
+      if (same) {
+        action = overwrite ? "overwrite" : "skip";
+        readingId = same.id;
+      } else {
+        action = "addReading";
+      }
+    }
+    counts[action] += 1;
+    return {
+      index: offset,
+      sentenceNo,
+      text: sentence,
+      action,
+      passageId: existing ? existing.id : null,
+      readingId
+    };
+  });
+  return { work, chapter, editionId, mode, overwrite, startNo, items, counts };
+}
+function applyImportPlan(data, plan, { now = isoNow() } = {}) {
+  const createdPassageIds = [];
+  const touchedPassageIds = [];
+  const touchedSet = /* @__PURE__ */ new Set();
+  for (const item of plan.items) {
+    if (item.action === "skip") continue;
+    let passage = item.passageId ? getPassage(data, item.passageId) : null;
+    if (item.action === "create") {
+      passage = {
+        id: uid("p"),
+        work: plan.work,
+        chapter: plan.chapter,
+        sentenceNo: item.sentenceNo,
+        readings: [{ id: uid("r"), editionId: plan.editionId, text: item.text }],
+        createdAt: now,
+        updatedAt: now
+      };
+      data.passages.push(passage);
+      createdPassageIds.push(passage.id);
+      touchedPassageIds.push(passage.id);
+      touchedSet.add(passage.id);
+      continue;
+    }
+    if (!passage) {
+      throw new Error(`找不到第 ${item.sentenceNo} 句，导入已中止`);
+    }
+    if (item.action === "addReading") {
+      passage.readings.push({ id: uid("r"), editionId: plan.editionId, text: item.text });
+      passage.updatedAt = now;
+      if (!touchedSet.has(passage.id)) {
+        touchedPassageIds.push(passage.id);
+        touchedSet.add(passage.id);
+      }
+    } else if (item.action === "overwrite") {
+      const reading = passage.readings.find((entry) => entry.id === item.readingId) || passage.readings.find((entry) => entry.editionId === plan.editionId);
+      if (!reading) throw new Error(`第 ${item.sentenceNo} 句缺少要覆盖的版本，导入已中止`);
+      reading.text = item.text;
+      passage.updatedAt = now;
+      if (!touchedSet.has(passage.id)) {
+        touchedPassageIds.push(passage.id);
+        touchedSet.add(passage.id);
+      }
+    }
+  }
+  return {
+    ...plan.counts,
+    createdPassageIds,
+    touchedPassageIds,
+    firstPassageId: createdPassageIds[0] || touchedPassageIds[0] || null,
+    lastPassageId: touchedPassageIds[touchedPassageIds.length - 1] || null
+  };
+}
+function importPassages(data, options = {}) {
+  const work = trimStr(options.work);
+  const chapter = trimStr(options.chapter);
+  if (!work) throw new Error("请填写原典名称");
+  if (!chapter) throw new Error("请填写篇目");
+  const texts = (Array.isArray(options.texts) ? options.texts : []).map((item) => String(item ?? "").trim()).filter(Boolean);
+  if (texts.length === 0) throw new Error("没有可导入的语句，请粘贴原文");
+  const mode = options.mode === "merge" ? "merge" : "append";
+  const startNo = Math.floor(Number(options.startNo));
+  const hasStartNo = options.startNo !== void 0 && options.startNo !== null && options.startNo !== "";
+  if (mode === "merge" && hasStartNo && (!Number.isFinite(startNo) || startNo < 1 || startNo !== Number(options.startNo))) {
+    throw new Error("起始句号必须是大于 0 的整数");
+  }
+  if (mode === "merge" && !options.editionId && !trimStr(options.newName)) {
+    throw new Error("请选择已有版本，或填写新版本名称");
+  }
+  const edition = resolveEdition(data, work, options);
+  const plan = buildImportPlan(data, {
+    work,
+    chapter,
+    editionId: edition.id,
+    texts,
+    mode,
+    overwrite: Boolean(options.overwrite),
+    startNo
+  });
+  if (plan.counts.create + plan.counts.addReading + plan.counts.overwrite === 0) {
+    cleanupUnusedEditions(data);
+    throw new Error("这些句在此版本下都已存在。如需覆盖原文，请勾选“覆盖已有版本”。");
+  }
+  const summary = applyImportPlan(data, plan);
+  return { edition, plan, summary };
+}
+function addPassage(data, input = {}) {
+  const work = trimStr(input.work);
+  const chapter = trimStr(input.chapter);
+  const body = trimStr(input.text);
+  if (!work) throw new Error("请填写原典名称");
+  if (!chapter) throw new Error("请填写篇目");
+  const hasSentenceNo = input.sentenceNo !== void 0 && input.sentenceNo !== null && input.sentenceNo !== "";
+  const sentenceNo = hasSentenceNo ? Number(input.sentenceNo) : nextSentenceNo(data, work, chapter);
+  if (!Number.isInteger(sentenceNo) || sentenceNo < 1) throw new Error("第几句必须是大于 0 的整数");
+  if (!body) throw new Error("请填写原典原文");
+  const existing = findPassage(data, work, chapter, sentenceNo);
+  if (existing) {
+    throw new Error(`《${work}》·${chapter} 第 ${sentenceNo} 句已存在。要补充另一版本，请在原句上点“＋ 版本”，或使用批量导入的“合并已有句”。`);
+  }
+  const edition = resolveEdition(data, work, input);
+  const now = isoNow();
+  const passage = {
+    id: uid("p"),
+    work,
+    chapter,
+    sentenceNo,
+    readings: [{ id: uid("r"), editionId: edition.id, text: body }],
+    createdAt: now,
+    updatedAt: now
+  };
+  data.passages.push(passage);
+  return { passage, edition };
+}
+function addReading(data, input = {}) {
+  const passage = getPassage(data, input.passageId);
+  if (!passage) throw new Error("找不到要补充的原句");
+  const body = trimStr(input.text);
+  if (!body) throw new Error("请填写这一版本的原文");
+  const edition = resolveEdition(data, passage.work, input);
+  if (passage.readings.some((reading2) => reading2.editionId === edition.id)) {
+    throw new Error(`第 ${passage.sentenceNo} 句已有“${edition.name}”这一版本，可直接编辑原文`);
+  }
+  const reading = { id: uid("r"), editionId: edition.id, text: body };
+  passage.readings.push(reading);
+  passage.updatedAt = isoNow();
+  return { reading, edition };
+}
+function updateReading(data, { passageId, readingId, text: body } = {}) {
+  const passage = getPassage(data, passageId);
+  if (!passage) throw new Error("找不到要修改的原句");
+  const reading = passage.readings.find((item) => item.id === readingId);
+  if (!reading) throw new Error("找不到要修改的版本原文");
+  const nextText = trimStr(body);
+  if (!nextText) throw new Error("原文不能为空");
+  reading.text = nextText;
+  passage.updatedAt = isoNow();
+  return { reading, edition: getEdition(data, reading.editionId) };
+}
+function deleteReading(data, { passageId, readingId } = {}) {
+  const passage = getPassage(data, passageId);
+  if (!passage) throw new Error("找不到对应的原句");
+  if (passage.readings.length <= 1) {
+    throw new Error("每一句至少保留一个原典版本；如需整体移除，请删除该句");
+  }
+  const index = passage.readings.findIndex((item) => item.id === readingId);
+  if (index === -1) throw new Error("找不到要删除的版本原文");
+  const [removed] = passage.readings.splice(index, 1);
+  passage.updatedAt = isoNow();
+  cleanupUnusedEditions(data);
+  return { removed, passage };
+}
+function updatePassageMeta(data, { passageId, chapter, sentenceNo } = {}) {
+  const passage = getPassage(data, passageId);
+  if (!passage) throw new Error("找不到要编辑的句目");
+  const nextChapter = trimStr(chapter);
+  const nextNo = Number(sentenceNo);
+  if (!nextChapter) throw new Error("篇目不能为空");
+  if (!Number.isInteger(nextNo) || nextNo < 1) throw new Error("第几句必须是大于 0 的整数");
+  const clash = data.passages.find(
+    (item) => item.id !== passage.id && item.work === passage.work && item.chapter === nextChapter && item.sentenceNo === nextNo
+  );
+  if (clash) throw new Error(`《${passage.work}》·${nextChapter} 第 ${nextNo} 句已存在`);
+  passage.chapter = nextChapter;
+  passage.sentenceNo = nextNo;
+  passage.updatedAt = isoNow();
+  return passage;
+}
+function deletePassage(data, { passageId } = {}) {
+  const index = data.passages.findIndex((item) => item.id === passageId);
+  if (index === -1) throw new Error("找不到要删除的句目");
+  const [removed] = data.passages.splice(index, 1);
+  const commentaries = data.commentaries.filter((item) => item.passageId === passageId);
+  const notes = data.notes.filter((item) => item.passageId === passageId);
+  data.commentaries = data.commentaries.filter((item) => item.passageId !== passageId);
+  data.notes = data.notes.filter((item) => item.passageId !== passageId);
+  cleanupUnusedEditions(data);
+  return { removed, commentaries: commentaries.length, notes: notes.length };
+}
+var DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+function normalizeBookName(value) {
+  let book = trimStr(value);
+  if (book.length >= 2 && book.startsWith("《") && book.endsWith("》")) {
+    book = book.slice(1, -1).trim();
+  }
+  return book;
+}
+function addCommentary(data, input = {}) {
+  const passage = getPassage(data, input.passageId);
+  if (!passage) throw new Error("找不到要系注的原句");
+  const author = trimStr(input.author);
+  const body = trimStr(input.content);
+  if (!author) throw new Error("请填写注者人名");
+  if (!body) throw new Error("请填写注文");
+  const now = isoNow();
+  const commentary = {
+    id: uid("c"),
+    passageId: passage.id,
+    author,
+    book: normalizeBookName(input.book),
+    publisher: trimStr(input.publisher),
+    year: trimStr(input.year),
+    page: trimStr(input.page),
+    content: body,
+    createdAt: now,
+    updatedAt: now
+  };
+  data.commentaries.push(commentary);
+  passage.updatedAt = now;
+  return commentary;
+}
+function updateCommentary(data, { id, author, book, publisher, year, page, content } = {}) {
+  const commentary = data.commentaries.find((item) => item.id === id);
+  if (!commentary) throw new Error("找不到要修改的注");
+  const nextAuthor = trimStr(author);
+  const nextContent = trimStr(content);
+  if (!nextAuthor) throw new Error("请填写注者人名");
+  if (!nextContent) throw new Error("请填写注文");
+  commentary.author = nextAuthor;
+  commentary.book = normalizeBookName(book);
+  commentary.publisher = trimStr(publisher);
+  commentary.year = trimStr(year);
+  commentary.page = trimStr(page);
+  commentary.content = nextContent;
+  commentary.updatedAt = isoNow();
+  const passage = getPassage(data, commentary.passageId);
+  if (passage) passage.updatedAt = commentary.updatedAt;
+  return commentary;
+}
+function deleteCommentary(data, { id } = {}) {
+  const index = data.commentaries.findIndex((item) => item.id === id);
+  if (index === -1) throw new Error("找不到要删除的注");
+  const [removed] = data.commentaries.splice(index, 1);
+  const passage = getPassage(data, removed.passageId);
+  if (passage) passage.updatedAt = isoNow();
+  return removed;
+}
+function addNote(data, input = {}) {
+  const passage = getPassage(data, input.passageId);
+  if (!passage) throw new Error("找不到要系按的原句");
+  const body = trimStr(input.content);
+  if (!body) throw new Error("请填写按文");
+  const date = trimStr(input.date) || todayISO();
+  if (!DATE_RE.test(date)) throw new Error("日期格式应为 YYYY-MM-DD");
+  const now = isoNow();
+  const note = {
+    id: uid("n"),
+    passageId: passage.id,
+    content: body,
+    date,
+    theme: trimStr(input.theme),
+    createdAt: now,
+    updatedAt: now
+  };
+  data.notes.push(note);
+  passage.updatedAt = now;
+  return note;
+}
+function updateNote(data, { id, content, date, theme } = {}) {
+  const note = data.notes.find((item) => item.id === id);
+  if (!note) throw new Error("找不到要修改的按");
+  const body = trimStr(content);
+  if (!body) throw new Error("请填写按文");
+  const nextDate = trimStr(date) || todayISO();
+  if (!DATE_RE.test(nextDate)) throw new Error("日期格式应为 YYYY-MM-DD");
+  note.content = body;
+  note.date = nextDate;
+  note.theme = trimStr(theme);
+  note.updatedAt = isoNow();
+  const passage = getPassage(data, note.passageId);
+  if (passage) passage.updatedAt = note.updatedAt;
+  return note;
+}
+function deleteNote(data, { id } = {}) {
+  const index = data.notes.findIndex((item) => item.id === id);
+  if (index === -1) throw new Error("找不到要删除的按");
+  const [removed] = data.notes.splice(index, 1);
+  const passage = getPassage(data, removed.passageId);
+  if (passage) passage.updatedAt = isoNow();
+  return removed;
+}
+function commentaryHaystack(commentary) {
+  return [commentary.content, commentary.author, commentary.book, commentary.publisher, commentary.year, commentary.page].join("\n").toLocaleLowerCase();
+}
+function noteHaystack(note) {
+  return [note.content, note.theme, note.date].join("\n").toLocaleLowerCase();
+}
+function getTerms(query) {
+  const pieces = String(query ?? "").trim().split(/\s+/).filter(Boolean);
+  return [...new Set(pieces.map((piece) => piece.toLocaleLowerCase()))];
+}
+function matchesTerms(haystack, terms) {
+  if (!terms || terms.length === 0) return true;
+  const hay = String(haystack).toLocaleLowerCase();
+  return terms.every((term) => hay.includes(term));
+}
+function searchPassages(data, inputState = {}) {
+  const state = {
+    work: "all",
+    chapter: "all",
+    edition: "all",
+    theme: "all",
+    scope: "all",
+    query: "",
+    ...inputState
+  };
+  const scope = SCOPES.includes(state.scope) ? state.scope : "all";
+  const terms = getTerms(state.query);
+  const editionById = new Map(data.editions.map((edition) => [edition.id, edition]));
+  const commentariesByPassage = /* @__PURE__ */ new Map();
+  for (const commentary of data.commentaries) {
+    if (!commentariesByPassage.has(commentary.passageId)) commentariesByPassage.set(commentary.passageId, []);
+    commentariesByPassage.get(commentary.passageId).push(commentary);
+  }
+  const notesByPassage = /* @__PURE__ */ new Map();
+  for (const note of data.notes) {
+    if (!notesByPassage.has(note.passageId)) notesByPassage.set(note.passageId, []);
+    notesByPassage.get(note.passageId).push(note);
+  }
+  const workFilter = state.work && state.work !== "all" ? state.work : null;
+  const chapterFilter = state.chapter && state.chapter !== "all" ? state.chapter : null;
+  const editionFilter = state.edition && state.edition !== "all" ? state.edition : null;
+  const themeFilter = state.theme && state.theme !== "all" ? state.theme : null;
+  const scoped = [];
+  for (const passage of getPassagesSorted(data)) {
+    if (workFilter && passage.work !== workFilter) continue;
+    if (chapterFilter && passage.chapter !== chapterFilter) continue;
+    let readings = passage.readings.map((reading) => ({
+      ...reading,
+      edition: editionById.get(reading.editionId) || null
+    }));
+    if (editionFilter) readings = readings.filter((reading) => reading.editionId === editionFilter);
+    if (readings.length === 0) continue;
+    const commentaries = (commentariesByPassage.get(passage.id) || []).slice();
+    let notes = (notesByPassage.get(passage.id) || []).slice();
+    if (themeFilter) {
+      notes = notes.filter((note) => note.theme === themeFilter);
+      if (notes.length === 0) continue;
+    }
+    scoped.push({ passage, readings, commentaries, notes });
+  }
+  const scopeCounts = { all: 0, original: 0, commentary: 0, note: 0 };
+  const hitCounts = { original: 0, commentary: 0, note: 0 };
+  const cards = [];
+  for (const entry of scoped) {
+    if (terms.length === 0) {
+      for (const key of SCOPES) scopeCounts[key] += 1;
+      cards.push({ ...entry, contextReading: null, focused: false });
+      continue;
+    }
+    const matchedReadings = entry.readings.filter((reading) => matchesTerms(reading.text, terms));
+    const matchedCommentaries = entry.commentaries.filter((commentary) => matchesTerms(commentaryHaystack(commentary), terms));
+    const matchedNotes = entry.notes.filter((note) => matchesTerms(noteHaystack(note), terms));
+    const hasOriginal = matchedReadings.length > 0;
+    const hasCommentary = matchedCommentaries.length > 0;
+    const hasNote = matchedNotes.length > 0;
+    if (hasOriginal) {
+      scopeCounts.original += 1;
+      scopeCounts.all += 1;
+    }
+    if (hasCommentary) {
+      scopeCounts.commentary += 1;
+      if (!hasOriginal) scopeCounts.all += 1;
+    }
+    if (hasNote) {
+      scopeCounts.note += 1;
+      if (!hasOriginal && !hasCommentary) scopeCounts.all += 1;
+    }
+    hitCounts.original += matchedReadings.length;
+    hitCounts.commentary += matchedCommentaries.length;
+    hitCounts.note += matchedNotes.length;
+    if (scope === "all" && (hasOriginal || hasCommentary || hasNote)) {
+      cards.push({ ...entry, contextReading: null, focused: false });
+    } else if (scope === "original" && hasOriginal) {
+      cards.push({
+        passage: entry.passage,
+        readings: matchedReadings,
+        commentaries: [],
+        notes: [],
+        contextReading: null,
+        focused: true
+      });
+    } else if (scope === "commentary" && hasCommentary) {
+      cards.push({
+        passage: entry.passage,
+        readings: [],
+        commentaries: matchedCommentaries,
+        notes: [],
+        contextReading: entry.readings[0] || null,
+        focused: true
+      });
+    } else if (scope === "note" && hasNote) {
+      cards.push({
+        passage: entry.passage,
+        readings: [],
+        commentaries: [],
+        notes: matchedNotes,
+        contextReading: entry.readings[0] || null,
+        focused: true
+      });
+    }
+  }
+  return {
+    state: { ...state, scope },
+    terms,
+    hasQuery: terms.length > 0,
+    cards,
+    scopeCounts,
+    hitCounts,
+    totalPassages: data.passages.length,
+    scopedCount: scoped.length
+  };
+}
+
+// src/view.js
+var import_obsidian4 = require("obsidian");
+
+// src/modals.js
+var import_obsidian2 = require("obsidian");
+
+// src/ui.js
+var import_obsidian = require("obsidian");
+function h(tag, options = {}, ...children) {
+  const el = document.createElement(tag);
+  if (options.cls) {
+    el.className = Array.isArray(options.cls) ? options.cls.filter(Boolean).join(" ") : options.cls;
+  }
+  if (options.text !== void 0 && options.text !== null) el.textContent = String(options.text);
+  if (options.attrs) {
+    for (const [key, value] of Object.entries(options.attrs)) {
+      if (value === void 0 || value === null || value === false) continue;
+      el.setAttribute(key, value === true ? "" : String(value));
+    }
+  }
+  if (options.dataset) {
+    for (const [key, value] of Object.entries(options.dataset)) {
+      if (value === void 0 || value === null) continue;
+      el.dataset[key] = String(value);
+    }
+  }
+  if (options.style) {
+    for (const [key, value] of Object.entries(options.style)) {
+      if (value !== void 0 && value !== null) el.style[key] = String(value);
+    }
+  }
+  appendChildren(el, children);
+  return el;
+}
+function appendChildren(parent, children) {
+  for (const child of children) {
+    if (child === null || child === void 0 || child === false) continue;
+    if (Array.isArray(child)) {
+      appendChildren(parent, child);
+    } else if (child instanceof Node) {
+      parent.appendChild(child);
+    } else {
+      parent.appendChild(document.createTextNode(String(child)));
+    }
+  }
+}
+function clear(el) {
+  while (el.firstChild) el.removeChild(el.firstChild);
+  return el;
+}
+function icon(name, cls = "") {
+  const span = h("span", { cls: `yd-icon ${cls}`.trim(), attrs: { "aria-hidden": "true" } });
+  (0, import_obsidian.setIcon)(span, name);
+  return span;
+}
+function iconButton(iconName, label, options = {}) {
+  const { action, dataset, cls = "", disabled = false } = options;
+  return h(
+    "button",
+    {
+      cls: ["yd-btn", "yd-icon-btn", cls],
+      attrs: {
+        type: "button",
+        title: label,
+        "aria-label": label,
+        disabled: disabled || void 0,
+        "data-action": action
+      },
+      dataset
+    },
+    icon(iconName)
+  );
+}
+function actionButton({ iconName, label, action, dataset, cls = "", title = "", ariaLabel = "" }) {
+  return h(
+    "button",
+    {
+      cls: ["yd-btn", cls],
+      attrs: { type: "button", title: title || label, "aria-label": ariaLabel || void 0, "data-action": action },
+      dataset
+    },
+    iconName ? icon(iconName) : null,
+    h("span", { cls: "yd-btn-label", text: label })
+  );
+}
+function escapeRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+function appendHighlighted(parent, value, terms) {
+  const str = String(value ?? "");
+  const cleaned = [...new Set((terms || []).filter(Boolean))].sort((a, b) => b.length - a.length);
+  if (cleaned.length === 0) {
+    parent.appendChild(document.createTextNode(str));
+    return parent;
+  }
+  let regex;
+  try {
+    regex = new RegExp(`(${cleaned.map(escapeRegExp).join("|")})`, "gi");
+  } catch {
+    parent.appendChild(document.createTextNode(str));
+    return parent;
+  }
+  let lastIndex = 0;
+  let match;
+  while ((match = regex.exec(str)) !== null) {
+    if (match[0].length === 0) {
+      regex.lastIndex += 1;
+      continue;
+    }
+    if (match.index > lastIndex) {
+      parent.appendChild(document.createTextNode(str.slice(lastIndex, match.index)));
+    }
+    parent.appendChild(h("mark", { cls: "yd-hit", text: match[0] }));
+    lastIndex = match.index + match[0].length;
+  }
+  if (lastIndex < str.length) {
+    parent.appendChild(document.createTextNode(str.slice(lastIndex)));
+  }
+  return parent;
+}
+function excerpt(value, max = 46) {
+  const flat = String(value ?? "").replace(/\s+/g, " ").trim();
+  if (flat.length <= max) return flat;
+  return `${flat.slice(0, max)}…`;
+}
+function passageRef(passage) {
+  return `《${passage.work}》· ${passage.chapter} · 第 ${passage.sentenceNo} 句`;
+}
+
+// src/modals.js
+var NEW_EDITION = "__new_edition__";
+function makeInput(value = "", options = {}) {
+  const { type = "text", placeholder = "", list = "", min = void 0, max = void 0, step = void 0, ariaLabel = "" } = options;
+  const input = h("input", {
+    cls: "yd-input",
+    attrs: {
+      type,
+      placeholder,
+      list: list || void 0,
+      min,
+      max,
+      step,
+      "aria-label": ariaLabel || placeholder || void 0,
+      autocomplete: "off",
+      spellcheck: "false"
+    }
+  });
+  input.value = value ?? "";
+  return input;
+}
+function makeTextarea(value = "", options = {}) {
+  const { placeholder = "", rows = 5, ariaLabel = "" } = options;
+  const textarea = h("textarea", {
+    cls: "yd-textarea",
+    attrs: {
+      rows,
+      placeholder,
+      "aria-label": ariaLabel || placeholder || void 0,
+      spellcheck: "false"
+    }
+  });
+  textarea.value = value ?? "";
+  return textarea;
+}
+function makeSelect(options = [], selected = "", ariaLabel = "") {
+  const select = h("select", { cls: "yd-select", attrs: { "aria-label": ariaLabel || void 0 } });
+  for (const option of options) {
+    const el = h("option", {
+      text: option.label,
+      attrs: {
+        value: option.value,
+        disabled: option.disabled || void 0
+      }
+    });
+    select.appendChild(el);
+  }
+  select.value = selected;
+  return select;
+}
+function makeDatalist(id, values) {
+  const list = h("datalist", { attrs: { id } });
+  for (const value of values) list.appendChild(h("option", { attrs: { value } }));
+  return list;
+}
+function fillDatalist(list, values) {
+  clear(list);
+  for (const value of values) list.appendChild(h("option", { attrs: { value } }));
+}
+function contextBox(title, body) {
+  return h(
+    "div",
+    { cls: "yd-context-box" },
+    h("div", { cls: "yd-context-box-label", text: title }),
+    body ? h("div", { cls: "yd-context-box-text", text: body }) : null
+  );
+}
+function passageSelect(data, selectedId = "", workHint = "all") {
+  const passages = getPassagesSorted(data);
+  const select = h("select", { cls: "yd-select", attrs: { "aria-label": "所属原句" } });
+  let currentWork = null;
+  let group = null;
+  for (const passage of passages) {
+    if (passage.work !== currentWork) {
+      currentWork = passage.work;
+      group = h("optgroup", { attrs: { label: passage.work } });
+      select.appendChild(group);
+    }
+    const original = passage.readings[0]?.text || "";
+    group.appendChild(
+      h("option", {
+        text: `${passage.chapter} · 第 ${passage.sentenceNo} 句 — ${excerpt(original, 30)}`,
+        attrs: { value: passage.id }
+      })
+    );
+  }
+  const preferred = passages.find((item) => item.id === selectedId) || (workHint && workHint !== "all" ? passages.find((item) => item.work === workHint) : null) || passages[0];
+  if (preferred) select.value = preferred.id;
+  return select;
+}
+function editionOptions(data, work, placeholder = "请选择版本") {
+  const editions = work ? getEditions(data, work) : [];
+  const options = editions.map((edition) => ({
+    value: edition.id,
+    label: edition.citation ? `${edition.name}（${edition.citation}）` : edition.name
+  }));
+  options.push({ value: NEW_EDITION, label: "＋ 新建版本…" });
+  if (options.length === 1) options.unshift({ value: "", label: placeholder, disabled: true });
+  return { editions, options };
+}
+var FormModal = class extends import_obsidian2.Modal {
+  constructor(app, plugin, options = {}) {
+    super(app);
+    this.plugin = plugin;
+    this.formTitle = options.title || "";
+    this.onSaved = options.onSaved || null;
+    this.formEl = null;
+    this.errorEl = null;
+    this.actionsEl = null;
+    this.submitBtn = null;
+    this.submitLabel = "保存";
+    this._submitting = false;
+  }
+  onOpen() {
+    this.modalEl.addClass("yd-modal");
+    this.contentEl.addClass("yd-modal-content");
+    if (this.titleEl) {
+      this.titleEl.addClass("yd-modal-title");
+      this.titleEl.setText(this.formTitle);
+    }
+    this.formEl = h("form", { cls: "yd-form", attrs: { novalidate: "novalidate" } });
+    this.errorEl = h("div", { cls: "yd-form-error", attrs: { role: "alert" } });
+    this.contentEl.appendChild(this.formEl);
+    this.buildForm(this.formEl);
+    this.actionsEl = h("div", { cls: "yd-form-actions" });
+    const cancelBtn = h("button", { cls: "yd-btn yd-btn-secondary", text: "取消", attrs: { type: "button" } });
+    cancelBtn.addEventListener("click", () => this.close());
+    this.submitBtn = h("button", {
+      cls: "yd-btn yd-btn-primary",
+      text: this.submitLabel,
+      attrs: { type: "submit" }
+    });
+    this.actionsEl.appendChild(cancelBtn);
+    this.actionsEl.appendChild(this.submitBtn);
+    this.formEl.appendChild(this.errorEl);
+    this.formEl.appendChild(this.actionsEl);
+    this.formEl.addEventListener("submit", (event) => {
+      event.preventDefault();
+      this.handleSubmit();
+    });
+    if (typeof this.afterBuild === "function") this.afterBuild();
+  }
+  onClose() {
+    this.contentEl.empty();
+  }
+  field(label, control, options = {}) {
+    const { hint = "", required = false, cls = [] } = options;
+    return h(
+      "label",
+      { cls: ["yd-field", ...cls] },
+      h(
+        "span",
+        { cls: "yd-field-label" },
+        label,
+        required ? h("span", { cls: "yd-required", text: " *", attrs: { "aria-hidden": "true" } }) : null
+      ),
+      control,
+      hint ? h("span", { cls: "yd-help", text: hint }) : null
+    );
+  }
+  setError(message) {
+    if (!this.errorEl) return;
+    this.errorEl.textContent = message || "";
+    this.errorEl.classList.toggle("is-visible", Boolean(message));
+  }
+  async trySubmit(work) {
+    if (this._submitting) return;
+    this._submitting = true;
+    this.setError("");
+    if (this.submitBtn) this.submitBtn.disabled = true;
+    try {
+      await work();
+    } catch (error) {
+      this.setError(error && error.message ? error.message : String(error));
+    } finally {
+      this._submitting = false;
+      if (this.submitBtn) this.submitBtn.disabled = false;
+    }
+  }
+};
+var ConfirmModal = class extends import_obsidian2.Modal {
+  constructor(app, options = {}) {
+    super(app);
+    this.options = options;
+    this.finished = false;
+    this.resolve = options.resolve || (() => {
+    });
+  }
+  onOpen() {
+    this.modalEl.addClass("yd-modal", "yd-confirm-modal");
+    this.contentEl.addClass("yd-modal-content");
+    if (this.titleEl) {
+      this.titleEl.addClass("yd-modal-title");
+      this.titleEl.setText(this.options.title || "请确认");
+    }
+    const message = h("div", { cls: "yd-confirm-message" });
+    const lines = Array.isArray(this.options.message) ? this.options.message : [this.options.message || ""];
+    for (const line of lines) message.appendChild(h("p", { text: line }));
+    if (this.options.detail) message.appendChild(h("p", { cls: "yd-confirm-detail", text: this.options.detail }));
+    this.contentEl.appendChild(message);
+    const actions = h("div", { cls: "yd-form-actions" });
+    const cancel = h("button", { cls: "yd-btn yd-btn-secondary", text: this.options.cancelLabel || "取消", attrs: { type: "button" } });
+    const confirm = h("button", {
+      cls: `yd-btn ${this.options.danger === false ? "yd-btn-primary" : "yd-btn-danger"}`,
+      text: this.options.confirmLabel || "确认",
+      attrs: { type: "button" }
+    });
+    cancel.addEventListener("click", () => this.finish(false));
+    confirm.addEventListener("click", () => this.finish(true));
+    actions.appendChild(cancel);
+    actions.appendChild(confirm);
+    this.contentEl.appendChild(actions);
+    confirm.focus();
+  }
+  finish(value) {
+    if (this.finished) return;
+    this.finished = true;
+    this.close();
+    this.resolve(value);
+  }
+  onClose() {
+    this.contentEl.empty();
+    if (!this.finished) {
+      this.finished = true;
+      this.resolve(false);
+    }
+  }
+};
+function confirmAction(app, options) {
+  return new Promise((resolve) => {
+    new ConfirmModal(app, { ...options, resolve }).open();
+  });
+}
+var AddPassageModal = class extends FormModal {
+  constructor(app, plugin, options = {}) {
+    super(app, plugin, { ...options, title: "添加原典句" });
+    this.initialWork = options.initialWork || "";
+    this.initialChapter = options.initialChapter || "";
+    this.initialEditionId = options.initialEditionId || "";
+    this.submitLabel = "保存原句";
+    this.autoNo = true;
+  }
+  buildForm(form) {
+    const data = this.plugin.data;
+    const listWorkId = `yd-works-${uid("l")}`;
+    const listChapterId = `yd-chapters-${uid("l")}`;
+    this.workInput = makeInput(this.initialWork, { placeholder: "如：道德经、性自命出", list: listWorkId, ariaLabel: "原典名称" });
+    this.chapterInput = makeInput(this.initialChapter, { placeholder: "如：第一章；短篇可直接填篇名", list: listChapterId, ariaLabel: "篇目" });
+    this.sentenceInput = makeInput("1", { type: "number", min: 1, step: 1, ariaLabel: "第几句" });
+    this.editionSelect = h("select", { cls: "yd-select", attrs: { "aria-label": "原典版本" } });
+    this.newNameInput = makeInput("", { placeholder: "新版本名称，如：王弼本", ariaLabel: "新版本名称" });
+    this.newCitationInput = makeInput("", { placeholder: "如：中华书局，2011（可留空）", ariaLabel: "新版本出处信息" });
+    this.textInput = makeTextarea("", { rows: 5, placeholder: "输入这一版本的原典原文…", ariaLabel: "原典原文" });
+    this.workList = makeDatalist(listWorkId, getWorks(data));
+    this.chapterList = makeDatalist(listChapterId, this.initialWork ? getChapters(data, this.initialWork) : []);
+    form.appendChild(
+      h(
+        "div",
+        { cls: "yd-field-row is-three" },
+        this.field("原典", this.workInput, { required: true }),
+        this.field("篇目", this.chapterInput, { required: true }),
+        this.field("第几句", this.sentenceInput, { required: true })
+      )
+    );
+    form.appendChild(this.workList);
+    form.appendChild(this.chapterList);
+    form.appendChild(this.field("原典版本", this.editionSelect, { required: true }));
+    this.newEditionFields = h(
+      "div",
+      { cls: "yd-field-row" },
+      this.field("新版本名称", this.newNameInput, { required: true }),
+      this.field("版本出处", this.newCitationInput, { hint: "期刊、年份、整理者等，可后补" })
+    );
+    form.appendChild(this.newEditionFields);
+    form.appendChild(this.field("原文", this.textInput, { required: true }));
+    const hint = h("div", { cls: "yd-help", text: "同一句的不同版本会并排显示在同一张句卡中。第几句默认自动接续当前篇目的最大句号，也可以手动修改。" });
+    form.appendChild(hint);
+    this.workInput.addEventListener("input", () => {
+      fillDatalist(this.chapterList, getChapters(data, trimStr(this.workInput.value)));
+      this.refreshEditionOptions();
+      this.autoNo = true;
+      this.updateNumber();
+    });
+    this.chapterInput.addEventListener("input", () => {
+      this.autoNo = true;
+      this.updateNumber();
+    });
+    this.sentenceInput.addEventListener("input", () => {
+      this.autoNo = false;
+    });
+    this.editionSelect.addEventListener("change", () => this.toggleNewEdition());
+    this.refreshEditionOptions(this.initialEditionId);
+    this.updateNumber();
+  }
+  refreshEditionOptions(preferredId = "") {
+    const data = this.plugin.data;
+    const work = trimStr(this.workInput.value);
+    const { editions } = editionOptions(data, work);
+    clear(this.editionSelect);
+    for (const edition of editions) {
+      this.editionSelect.appendChild(
+        h("option", {
+          text: edition.citation ? `${edition.name}（${edition.citation}）` : edition.name,
+          attrs: { value: edition.id }
+        })
+      );
+    }
+    this.editionSelect.appendChild(h("option", { text: "＋ 新建版本…", attrs: { value: NEW_EDITION } }));
+    const preferred = editions.find((edition) => edition.id === preferredId);
+    this.editionSelect.value = preferred ? preferred.id : editions[0]?.id || NEW_EDITION;
+    this.toggleNewEdition();
+  }
+  toggleNewEdition() {
+    const isNew = this.editionSelect.value === NEW_EDITION;
+    this.newEditionFields.style.display = isNew ? "" : "none";
+    this.newNameInput.disabled = !isNew;
+    this.newCitationInput.disabled = !isNew;
+  }
+  updateNumber() {
+    if (!this.autoNo) return;
+    this.sentenceInput.value = String(nextSentenceNo(this.plugin.data, trimStr(this.workInput.value), trimStr(this.chapterInput.value)));
+  }
+  afterBuild() {
+    this.workInput.focus();
+  }
+  handleSubmit() {
+    this.trySubmit(async () => {
+      const work = trimStr(this.workInput.value);
+      const chapter = trimStr(this.chapterInput.value);
+      const sentenceNo = Number(this.sentenceInput.value);
+      const body = trimStr(this.textInput.value);
+      const editionSpec = this.editionSelect.value === NEW_EDITION ? { newName: trimStr(this.newNameInput.value), newCitation: trimStr(this.newCitationInput.value) } : { editionId: this.editionSelect.value };
+      const result = await this.plugin.commit((data) => addPassage(data, {
+        work,
+        chapter,
+        sentenceNo,
+        text: body,
+        ...editionSpec
+      }));
+      new import_obsidian2.Notice(`已添加《${work}》· ${chapter} · 第 ${sentenceNo} 句`);
+      this.close();
+      if (this.onSaved) this.onSaved({ type: "passage", passageId: result.passage.id, work, chapter });
+    });
+  }
+};
+var AddReadingModal = class extends FormModal {
+  constructor(app, plugin, options = {}) {
+    super(app, plugin, { ...options, title: "添加原典版本" });
+    this.passageId = options.passageId;
+    this.submitLabel = "添加版本";
+  }
+  buildForm(form) {
+    const data = this.plugin.data;
+    const passage = getPassage(data, this.passageId);
+    if (!passage) throw new Error("找不到要补充版本的原句");
+    this.passage = passage;
+    const existingNames = passage.readings.map((reading) => data.editions.find((edition) => edition.id === reading.editionId)?.name || "未知版本").join("、");
+    form.appendChild(contextBox(
+      `《${passage.work}》· ${passage.chapter} · 第 ${passage.sentenceNo} 句`,
+      `原句（${existingNames}）：${passage.readings[0]?.text || ""}`
+    ));
+    const allEditions = getEditions(data, passage.work);
+    const unused = allEditions.filter((edition) => !passage.readings.some((reading) => reading.editionId === edition.id));
+    this.editionSelect = h("select", { cls: "yd-select", attrs: { "aria-label": "选择版本" } });
+    for (const edition of allEditions) {
+      const used = passage.readings.some((reading) => reading.editionId === edition.id);
+      const suffix = used ? "（本句已录入）" : "";
+      this.editionSelect.appendChild(
+        h("option", {
+          text: `${edition.name}${suffix}${edition.citation ? ` · ${edition.citation}` : ""}`,
+          attrs: { value: edition.id, disabled: used || void 0 }
+        })
+      );
+    }
+    this.editionSelect.appendChild(h("option", { text: "＋ 新建版本…", attrs: { value: NEW_EDITION } }));
+    this.editionSelect.value = unused[0]?.id || NEW_EDITION;
+    this.newNameInput = makeInput("", { placeholder: "新版本名称，如：上博简本、王弼本", ariaLabel: "新版本名称" });
+    this.newCitationInput = makeInput("", { placeholder: "如：上海古籍出版社，2001（可留空）", ariaLabel: "新版本出处信息" });
+    this.textInput = makeTextarea("", { rows: 5, placeholder: "输入这一版本在本句的原文…", ariaLabel: "这一版本的原文" });
+    this.newEditionFields = h(
+      "div",
+      { cls: "yd-field-row" },
+      this.field("新版本名称", this.newNameInput, { required: true }),
+      this.field("版本出处", this.newCitationInput, { hint: "整理者、出版信息或年份，可后补" })
+    );
+    form.appendChild(this.field("选择版本", this.editionSelect, {
+      required: true,
+      hint: unused.length === 0 ? "已有版本都已录入本句，可新建一个版本。" : "同一个版本在同一句下只能有一份原文。"
+    }));
+    form.appendChild(this.newEditionFields);
+    form.appendChild(this.field("这一版本的原文", this.textInput, { required: true }));
+    this.editionSelect.addEventListener("change", () => this.toggleNewEdition());
+    this.toggleNewEdition();
+  }
+  toggleNewEdition() {
+    const isNew = this.editionSelect.value === NEW_EDITION;
+    this.newEditionFields.style.display = isNew ? "" : "none";
+    this.newNameInput.disabled = !isNew;
+    this.newCitationInput.disabled = !isNew;
+  }
+  afterBuild() {
+    this.textInput.focus();
+  }
+  handleSubmit() {
+    this.trySubmit(async () => {
+      const text2 = trimStr(this.textInput.value);
+      const editionSpec = this.editionSelect.value === NEW_EDITION ? { newName: trimStr(this.newNameInput.value), newCitation: trimStr(this.newCitationInput.value) } : { editionId: this.editionSelect.value };
+      const result = await this.plugin.commit((data) => addReading(data, {
+        passageId: this.passageId,
+        text: text2,
+        ...editionSpec
+      }));
+      new import_obsidian2.Notice(`已添加版本：${result.edition.name}`);
+      this.close();
+      if (this.onSaved) this.onSaved({ type: "reading", passageId: this.passageId });
+    });
+  }
+};
+var EditReadingModal = class extends FormModal {
+  constructor(app, plugin, options = {}) {
+    super(app, plugin, { ...options, title: "编辑原文" });
+    this.passageId = options.passageId;
+    this.readingId = options.readingId;
+    this.submitLabel = "保存修改";
+  }
+  buildForm(form) {
+    const data = this.plugin.data;
+    const passage = getPassage(data, this.passageId);
+    const reading = passage?.readings.find((item) => item.id === this.readingId);
+    if (!passage || !reading) throw new Error("找不到要编辑的版本原文");
+    this.passage = passage;
+    const edition = data.editions.find((item) => item.id === reading.editionId);
+    form.appendChild(contextBox(
+      `《${passage.work}》· ${passage.chapter} · 第 ${passage.sentenceNo} 句`,
+      `版本：${edition?.name || "未知版本"}${edition?.citation ? ` · ${edition.citation}` : ""}`
+    ));
+    this.textInput = makeTextarea(reading.text, { rows: 6, ariaLabel: "原典原文" });
+    form.appendChild(this.field("原文", this.textInput, { required: true }));
+  }
+  afterBuild() {
+    this.textInput.focus();
+  }
+  handleSubmit() {
+    this.trySubmit(async () => {
+      const text2 = trimStr(this.textInput.value);
+      await this.plugin.commit((data) => updateReading(data, {
+        passageId: this.passageId,
+        readingId: this.readingId,
+        text: text2
+      }));
+      new import_obsidian2.Notice("原文已更新");
+      this.close();
+      if (this.onSaved) this.onSaved({ type: "reading", passageId: this.passageId });
+    });
+  }
+};
+var EditPassageMetaModal = class extends FormModal {
+  constructor(app, plugin, options = {}) {
+    super(app, plugin, { ...options, title: "编辑篇目与句号" });
+    this.passageId = options.passageId;
+    this.submitLabel = "保存";
+  }
+  buildForm(form) {
+    const data = this.plugin.data;
+    const passage = getPassage(data, this.passageId);
+    if (!passage) throw new Error("找不到要编辑的句目");
+    this.passage = passage;
+    form.appendChild(contextBox(
+      `《${passage.work}》· 第 ${passage.sentenceNo} 句`,
+      passage.readings[0]?.text || ""
+    ));
+    const chapterListId = `yd-chapters-${uid("l")}`;
+    this.chapterInput = makeInput(passage.chapter, { list: chapterListId, ariaLabel: "篇目" });
+    this.sentenceInput = makeInput(String(passage.sentenceNo), { type: "number", min: 1, step: 1, ariaLabel: "第几句" });
+    form.appendChild(makeDatalist(chapterListId, getChapters(data, passage.work)));
+    form.appendChild(
+      h(
+        "div",
+        { cls: "yd-field-row" },
+        this.field("篇目", this.chapterInput, { required: true, hint: "修改篇目可用于纠正错放的句目" }),
+        this.field("第几句", this.sentenceInput, { required: true, hint: "同一篇目内编号不能重复" })
+      )
+    );
+    form.appendChild(h("div", { cls: "yd-help", text: `所属原典《${passage.work}》不可在此修改；如需更改原典，请重新添加该句。` }));
+  }
+  afterBuild() {
+    this.chapterInput.focus();
+  }
+  handleSubmit() {
+    this.trySubmit(async () => {
+      const chapter = trimStr(this.chapterInput.value);
+      const sentenceNo = Number(this.sentenceInput.value);
+      await this.plugin.commit((data) => updatePassageMeta(data, {
+        passageId: this.passageId,
+        chapter,
+        sentenceNo
+      }));
+      new import_obsidian2.Notice("篇目与句号已更新");
+      this.close();
+      if (this.onSaved) this.onSaved({ type: "meta", passageId: this.passageId });
+    });
+  }
+};
+var ACTION_LABELS = {
+  create: "新句",
+  addReading: "补充版本",
+  overwrite: "覆盖原文",
+  skip: "跳过 · 已有此版本"
+};
+var BatchImportModal = class extends FormModal {
+  constructor(app, plugin, options = {}) {
+    super(app, plugin, { ...options, title: "批量导入原典" });
+    this.initialWork = options.initialWork || "";
+    this.initialChapter = options.initialChapter || "";
+    this.initialEditionId = options.initialEditionId || "";
+    this.submitLabel = "确认导入";
+    this.previewLimit = 160;
+  }
+  buildForm(form) {
+    const data = this.plugin.data;
+    const listWorkId = `yd-works-${uid("l")}`;
+    const listChapterId = `yd-chapters-${uid("l")}`;
+    this.workInput = makeInput(this.initialWork, { placeholder: "如：道德经、性自命出", list: listWorkId, ariaLabel: "原典名称" });
+    this.chapterInput = makeInput(this.initialChapter, { placeholder: "如：第一章；短篇可直接填篇名", list: listChapterId, ariaLabel: "篇目" });
+    this.editionSelect = h("select", { cls: "yd-select", attrs: { "aria-label": "原典版本" } });
+    this.newNameInput = makeInput("", { placeholder: "新版本名称，如：王弼本、上博简本", ariaLabel: "新版本名称" });
+    this.newCitationInput = makeInput("", { placeholder: "如：中华书局，2011（可留空）", ariaLabel: "新版本出处信息" });
+    this.modeSelect = makeSelect([
+      { value: "append", label: "追加到篇末（自动接续编号）" },
+      { value: "merge", label: "合并到已有句（录入另一版本时用）" }
+    ], "append", "导入方式");
+    this.splitSelect = makeSelect([
+      { value: "line", label: "每行一句（推荐：已分段的简文、章句）" },
+      { value: "auto", label: "自动按句末标点分句（。！？…）" }
+    ], "line", "分句方式");
+    this.startNoInput = makeInput("1", { type: "number", min: 1, step: 1, ariaLabel: "合并的起始句号" });
+    this.overwriteInput = h("input", { attrs: { type: "checkbox", "aria-label": "覆盖已有版本" } });
+    this.overwriteLabel = h("label", { cls: "yd-checkbox" }, this.overwriteInput, h("span", { text: "若该句已有此版本，覆盖已有原文（默认跳过）" }));
+    this.textInput = makeTextarea("", {
+      rows: 10,
+      placeholder: "把原文粘贴到这里：\n• 每行一句：一行会自动成为“第 N 句”；\n• 或选择“自动按句末标点分句”，由工作台负责断句编号。",
+      ariaLabel: "要导入的原文"
+    });
+    this.previewEl = h("div", { cls: "yd-import-preview", dataset: { role: "import-preview" } });
+    form.appendChild(
+      h(
+        "div",
+        { cls: "yd-field-row" },
+        this.field("原典", this.workInput, { required: true }),
+        this.field("篇目", this.chapterInput, { required: true })
+      )
+    );
+    form.appendChild(makeDatalist(listWorkId, getWorks(data)));
+    this.chapterList = makeDatalist(listChapterId, this.initialWork ? getChapters(data, this.initialWork) : []);
+    form.appendChild(this.chapterList);
+    form.appendChild(this.field("原典版本", this.editionSelect, {
+      required: true,
+      hint: "同一部原典可建多个版本；同一句的不同版本会自动对齐在同一张句卡里。"
+    }));
+    this.newEditionFields = h(
+      "div",
+      { cls: "yd-field-row" },
+      this.field("新版本名称", this.newNameInput, { required: true }),
+      this.field("版本出处", this.newCitationInput, { hint: "整理者、出版信息或年份，可后补" })
+    );
+    form.appendChild(this.newEditionFields);
+    form.appendChild(
+      h(
+        "div",
+        { cls: "yd-field-row" },
+        this.field("导入方式", this.modeSelect),
+        this.field("分句方式", this.splitSelect)
+      )
+    );
+    this.mergeFields = h(
+      "div",
+      { cls: "yd-merge-options" },
+      h(
+        "div",
+        { cls: "yd-field-row is-merge" },
+        this.field("从第几句开始合并", this.startNoInput, { hint: "第一段会放到这一句，之后逐句对齐" }),
+        h("div", { cls: "yd-field yd-field-check" }, this.overwriteLabel)
+      )
+    );
+    form.appendChild(this.mergeFields);
+    form.appendChild(this.field("原文", this.textInput, { required: true }));
+    const previewField = h(
+      "div",
+      { cls: "yd-field" },
+      h("span", { cls: "yd-field-label", text: "自动编号预览" }),
+      this.previewEl
+    );
+    form.appendChild(previewField);
+    this.workInput.addEventListener("input", () => {
+      fillDatalist(this.chapterList, getChapters(data, trimStr(this.workInput.value)));
+      this.refreshEditionOptions();
+      this.updatePreview();
+    });
+    this.chapterInput.addEventListener("input", () => this.updatePreview());
+    this.editionSelect.addEventListener("change", () => {
+      this.toggleNewEdition();
+      this.updatePreview();
+    });
+    this.newNameInput.addEventListener("input", () => this.updatePreview());
+    this.modeSelect.addEventListener("change", () => this.updateMode());
+    this.splitSelect.addEventListener("change", () => this.updatePreview());
+    this.startNoInput.addEventListener("input", () => this.updatePreview());
+    this.overwriteInput.addEventListener("change", () => this.updatePreview());
+    this.textInput.addEventListener("input", () => this.updatePreview());
+    this.refreshEditionOptions(this.initialEditionId);
+    this.updateMode();
+  }
+  refreshEditionOptions(preferredId = "") {
+    const work = trimStr(this.workInput.value);
+    const { editions } = editionOptions(this.plugin.data, work);
+    clear(this.editionSelect);
+    for (const edition of editions) {
+      this.editionSelect.appendChild(
+        h("option", {
+          text: edition.citation ? `${edition.name}（${edition.citation}）` : edition.name,
+          attrs: { value: edition.id }
+        })
+      );
+    }
+    this.editionSelect.appendChild(h("option", { text: "＋ 新建版本…", attrs: { value: NEW_EDITION } }));
+    const preferred = editions.find((edition) => edition.id === preferredId);
+    this.editionSelect.value = preferred ? preferred.id : editions[0]?.id || NEW_EDITION;
+    this.toggleNewEdition();
+  }
+  toggleNewEdition() {
+    const isNew = this.editionSelect.value === NEW_EDITION;
+    this.newEditionFields.style.display = isNew ? "" : "none";
+    this.newNameInput.disabled = !isNew;
+    this.newCitationInput.disabled = !isNew;
+  }
+  updateMode() {
+    const isMerge = this.modeSelect.value === "merge";
+    this.mergeFields.style.display = isMerge ? "" : "none";
+    this.startNoInput.disabled = !isMerge;
+    this.overwriteInput.disabled = !isMerge;
+    this.updatePreview();
+  }
+  updatePreview() {
+    const work = trimStr(this.workInput.value);
+    const chapter = trimStr(this.chapterInput.value);
+    const texts = splitSentences(this.textInput.value, this.splitSelect.value);
+    const mode = this.modeSelect.value;
+    let editionId = this.editionSelect.value === NEW_EDITION ? "__new_edition__" : this.editionSelect.value;
+    if (this.editionSelect.value === NEW_EDITION) {
+      const typedName = trimStr(this.newNameInput.value);
+      const sameName = typedName ? this.plugin.data.editions.find((edition) => edition.work === work && edition.name === typedName) : null;
+      if (sameName) editionId = sameName.id;
+    }
+    const plan = buildImportPlan(this.plugin.data, {
+      work,
+      chapter,
+      editionId,
+      texts,
+      mode,
+      startNo: Number(this.startNoInput.value),
+      overwrite: this.overwriteInput.checked
+    });
+    clear(this.previewEl);
+    if (!work || !chapter) {
+      this.previewEl.appendChild(h("div", { cls: "yd-help", text: "填写原典与篇目后，这里会显示每一段将落到第几句。" }));
+      return;
+    }
+    if (texts.length === 0) {
+      this.previewEl.appendChild(h("div", { cls: "yd-help", text: "粘贴原文后，这里会按分句方式自动编号。" }));
+      return;
+    }
+    const lastNo = plan.startNo + texts.length - 1;
+    const summary = h("div", { cls: "yd-preview-summary" });
+    summary.appendChild(h("strong", { text: `共 ${texts.length} 句` }));
+    summary.appendChild(h("span", { text: ` · 自动编号：第 ${plan.startNo}${texts.length > 1 ? `–${lastNo}` : ""} 句` }));
+    if (mode === "merge") {
+      const parts = [];
+      if (plan.counts.create) parts.push(`新句 ${plan.counts.create}`);
+      if (plan.counts.addReading) parts.push(`补充版本 ${plan.counts.addReading}`);
+      if (plan.counts.overwrite) parts.push(`覆盖 ${plan.counts.overwrite}`);
+      if (plan.counts.skip) parts.push(`跳过 ${plan.counts.skip}`);
+      summary.appendChild(h("div", { cls: "yd-preview-counts", text: parts.join(" · ") || "没有可写入的内容" }));
+    }
+    this.previewEl.appendChild(summary);
+    if (mode === "merge" && plan.counts.create + plan.counts.addReading + plan.counts.overwrite === 0) {
+      this.previewEl.appendChild(h("div", { cls: "yd-preview-empty", text: "这些句在此版本下都已存在；如要覆盖原文，请勾选“覆盖已有原文”。" }));
+    }
+    const list = h("div", { cls: "yd-preview-list" });
+    for (const item of plan.items.slice(0, this.previewLimit)) {
+      list.appendChild(
+        h(
+          "div",
+          { cls: `yd-preview-item is-${item.action}` },
+          h(
+            "div",
+            { cls: "yd-preview-item-head" },
+            h("span", { cls: "yd-preview-no", text: `第 ${item.sentenceNo} 句` }),
+            h("span", { cls: `yd-preview-badge is-${item.action}`, text: ACTION_LABELS[item.action] || item.action })
+          ),
+          h("div", { cls: "yd-preview-text", text: item.text })
+        )
+      );
+    }
+    if (plan.items.length > this.previewLimit) {
+      list.appendChild(h("div", { cls: "yd-help", text: `仅预览前 ${this.previewLimit} 句，导入时会处理全部 ${plan.items.length} 句。` }));
+    }
+    this.previewEl.appendChild(list);
+  }
+  afterBuild() {
+    this.workInput.focus();
+  }
+  handleSubmit() {
+    this.trySubmit(async () => {
+      const work = trimStr(this.workInput.value);
+      const chapter = trimStr(this.chapterInput.value);
+      const texts = splitSentences(this.textInput.value, this.splitSelect.value);
+      const mode = this.modeSelect.value;
+      const editionSpec = this.editionSelect.value === NEW_EDITION ? { newName: trimStr(this.newNameInput.value), newCitation: trimStr(this.newCitationInput.value) } : { editionId: this.editionSelect.value };
+      const result = await this.plugin.commit((data) => importPassages(data, {
+        work,
+        chapter,
+        texts,
+        mode,
+        overwrite: this.overwriteInput.checked,
+        startNo: Number(this.startNoInput.value),
+        ...editionSpec
+      }));
+      const s = result.summary;
+      const pieces = [];
+      if (s.create) pieces.push(`新增 ${s.create} 句`);
+      if (s.addReading) pieces.push(`补充版本 ${s.addReading} 句`);
+      if (s.overwrite) pieces.push(`覆盖 ${s.overwrite} 句`);
+      if (s.skip) pieces.push(`跳过 ${s.skip} 句`);
+      new import_obsidian2.Notice(`已导入《${work}》· ${chapter}：${pieces.join("，") || "没有改动"}`);
+      this.close();
+      if (this.onSaved) {
+        this.onSaved({
+          type: "import",
+          work,
+          chapter,
+          firstPassageId: result.summary.firstPassageId,
+          lastPassageId: result.summary.lastPassageId,
+          summary: result.summary
+        });
+      }
+    });
+  }
+};
+var AddCommentaryModal = class extends FormModal {
+  constructor(app, plugin, options = {}) {
+    super(app, plugin, { ...options, title: "添加注" });
+    this.fixedPassageId = options.passageId || "";
+    this.workHint = options.workHint || "all";
+    this.submitLabel = "保存注";
+  }
+  buildForm(form) {
+    const data = this.plugin.data;
+    const passages = getPassagesSorted(data);
+    if (passages.length === 0) throw new Error("还没有原典，请先添加原句或批量导入");
+    if (this.fixedPassageId) {
+      const passage = getPassage(data, this.fixedPassageId);
+      if (!passage) throw new Error("找不到要系注的原句");
+      this.passageId = passage.id;
+      form.appendChild(contextBox(
+        passageRef(passage),
+        passage.readings[0]?.text || ""
+      ));
+    } else {
+      this.passageSelect = passageSelect(data, "", this.workHint);
+      form.appendChild(this.field("系于哪一句", this.passageSelect, { required: true }));
+    }
+    const listAuthorId = `yd-authors-${uid("l")}`;
+    const authors = [...new Set(data.commentaries.map((item) => item.author).filter(Boolean))].sort((a, b) => a.localeCompare(b, "zh-Hans-CN"));
+    this.authorInput = makeInput("", { placeholder: "如：王弼、朱熹", list: listAuthorId, ariaLabel: "注者人名" });
+    this.bookInput = makeInput("", { placeholder: "如：老子道德经注", ariaLabel: "书名" });
+    this.publisherInput = makeInput("", { placeholder: "如：中华书局", ariaLabel: "出版社" });
+    this.yearInput = makeInput("", { placeholder: "如：2011", ariaLabel: "出版时间（年）" });
+    this.pageInput = makeInput("", { placeholder: "如：12 或 12–13", ariaLabel: "页码" });
+    this.contentInput = makeTextarea("", { rows: 5, placeholder: "录入注文原文…", ariaLabel: "注文" });
+    form.appendChild(makeDatalist(listAuthorId, authors));
+    form.appendChild(
+      h(
+        "div",
+        { cls: "yd-field-row is-three" },
+        this.field("注者（人名）", this.authorInput, { required: true }),
+        this.field("书名", this.bookInput),
+        this.field("出版社", this.publisherInput)
+      )
+    );
+    form.appendChild(
+      h(
+        "div",
+        { cls: "yd-field-row" },
+        this.field("出版时间（年）", this.yearInput, { hint: "只填年份即可，如 2011；可后补" }),
+        this.field("页码", this.pageInput)
+      )
+    );
+    form.appendChild(h("div", { cls: "yd-help", text: "书名、出版社、出版时间、页码可先留空，工作台会明确标为“待补”；同一句可连续添加多位学者的注。" }));
+    form.appendChild(this.field("注文", this.contentInput, { required: true }));
+  }
+  afterBuild() {
+    this.authorInput.focus();
+  }
+  handleSubmit() {
+    this.trySubmit(async () => {
+      const passageId = this.passageId || this.passageSelect.value;
+      const commentary = await this.plugin.commit((data) => addCommentary(data, {
+        passageId,
+        author: trimStr(this.authorInput.value),
+        book: trimStr(this.bookInput.value),
+        publisher: trimStr(this.publisherInput.value),
+        year: trimStr(this.yearInput.value),
+        page: trimStr(this.pageInput.value),
+        content: trimStr(this.contentInput.value)
+      }));
+      new import_obsidian2.Notice(`已添加 ${commentary.author} 的注`);
+      this.close();
+      if (this.onSaved) this.onSaved({ type: "commentary", passageId, commentaryId: commentary.id });
+    });
+  }
+};
+var EditCommentaryModal = class extends FormModal {
+  constructor(app, plugin, options = {}) {
+    super(app, plugin, { ...options, title: "编辑注" });
+    this.commentaryId = options.commentaryId;
+    this.submitLabel = "保存修改";
+  }
+  buildForm(form) {
+    const data = this.plugin.data;
+    const commentary = data.commentaries.find((item) => item.id === this.commentaryId);
+    if (!commentary) throw new Error("找不到要编辑的注");
+    this.commentary = commentary;
+    const passage = getPassage(data, commentary.passageId);
+    if (passage) {
+      form.appendChild(contextBox(passageRef(passage), passage.readings[0]?.text || ""));
+    }
+    this.authorInput = makeInput(commentary.author, { ariaLabel: "注者人名" });
+    this.bookInput = makeInput(commentary.book, { ariaLabel: "书名" });
+    this.publisherInput = makeInput(commentary.publisher || "", { ariaLabel: "出版社" });
+    this.yearInput = makeInput(commentary.year || "", { ariaLabel: "出版时间（年）" });
+    this.pageInput = makeInput(commentary.page, { ariaLabel: "页码" });
+    this.contentInput = makeTextarea(commentary.content, { rows: 6, ariaLabel: "注文" });
+    form.appendChild(
+      h(
+        "div",
+        { cls: "yd-field-row is-three" },
+        this.field("注者（人名）", this.authorInput, { required: true }),
+        this.field("书名", this.bookInput),
+        this.field("出版社", this.publisherInput)
+      )
+    );
+    form.appendChild(
+      h(
+        "div",
+        { cls: "yd-field-row" },
+        this.field("出版时间（年）", this.yearInput, { hint: "只填年份即可，如 2011" }),
+        this.field("页码", this.pageInput)
+      )
+    );
+    form.appendChild(h("div", { cls: "yd-help", text: "书名、出版社、出版时间、页码缺失时会标为“待补”。" }));
+    form.appendChild(this.field("注文", this.contentInput, { required: true }));
+  }
+  afterBuild() {
+    this.contentInput.focus();
+  }
+  handleSubmit() {
+    this.trySubmit(async () => {
+      const commentary = await this.plugin.commit((data) => updateCommentary(data, {
+        id: this.commentaryId,
+        author: trimStr(this.authorInput.value),
+        book: trimStr(this.bookInput.value),
+        publisher: trimStr(this.publisherInput.value),
+        year: trimStr(this.yearInput.value),
+        page: trimStr(this.pageInput.value),
+        content: trimStr(this.contentInput.value)
+      }));
+      new import_obsidian2.Notice("注已更新");
+      this.close();
+      if (this.onSaved) this.onSaved({ type: "commentary", passageId: commentary.passageId, commentaryId: commentary.id });
+    });
+  }
+};
+var AddNoteModal = class extends FormModal {
+  constructor(app, plugin, options = {}) {
+    super(app, plugin, { ...options, title: "添加自己的按" });
+    this.fixedPassageId = options.passageId || "";
+    this.workHint = options.workHint || "all";
+    this.themeHint = options.themeHint || "";
+    this.submitLabel = "保存按";
+  }
+  buildForm(form) {
+    const data = this.plugin.data;
+    const passages = getPassagesSorted(data);
+    if (passages.length === 0) throw new Error("还没有原典，请先添加原句或批量导入");
+    if (this.fixedPassageId) {
+      const passage = getPassage(data, this.fixedPassageId);
+      if (!passage) throw new Error("找不到要系按的原句");
+      this.passageId = passage.id;
+      form.appendChild(contextBox(passageRef(passage), passage.readings[0]?.text || ""));
+    } else {
+      this.passageSelect = passageSelect(data, "", this.workHint);
+      form.appendChild(this.field("系于哪一句", this.passageSelect, { required: true }));
+    }
+    const listThemeId = `yd-themes-${uid("l")}`;
+    const themes = getThemes(data);
+    this.contentInput = makeTextarea("", { rows: 6, placeholder: "写下自己的理解、疑问、联想或待查线索…", ariaLabel: "按文" });
+    this.dateInput = makeInput(todayISO(), { type: "date", ariaLabel: "日期" });
+    this.themeInput = makeInput(this.themeHint, { placeholder: "如：性自命出、心性论", list: listThemeId, ariaLabel: "项目主题" });
+    form.appendChild(makeDatalist(listThemeId, themes));
+    form.appendChild(this.field("按文", this.contentInput, { required: true }));
+    form.appendChild(
+      h(
+        "div",
+        { cls: "yd-field-row" },
+        this.field("日期", this.dateInput, { required: true, hint: "默认今天，可改为实际写作日期" }),
+        this.field("项目主题", this.themeInput, { hint: "可新建或复用已有主题，用于按主题筛选" })
+      )
+    );
+  }
+  afterBuild() {
+    this.contentInput.focus();
+  }
+  handleSubmit() {
+    this.trySubmit(async () => {
+      const passageId = this.passageId || this.passageSelect.value;
+      const note = await this.plugin.commit((data) => addNote(data, {
+        passageId,
+        content: trimStr(this.contentInput.value),
+        date: trimStr(this.dateInput.value),
+        theme: trimStr(this.themeInput.value)
+      }));
+      new import_obsidian2.Notice("按已保存");
+      this.close();
+      if (this.onSaved) this.onSaved({ type: "note", passageId, noteId: note.id, theme: note.theme });
+    });
+  }
+};
+var EditNoteModal = class extends FormModal {
+  constructor(app, plugin, options = {}) {
+    super(app, plugin, { ...options, title: "编辑按" });
+    this.noteId = options.noteId;
+    this.submitLabel = "保存修改";
+  }
+  buildForm(form) {
+    const data = this.plugin.data;
+    const note = data.notes.find((item) => item.id === this.noteId);
+    if (!note) throw new Error("找不到要编辑的按");
+    this.note = note;
+    const passage = getPassage(data, note.passageId);
+    if (passage) {
+      form.appendChild(contextBox(passageRef(passage), passage.readings[0]?.text || ""));
+    }
+    const listThemeId = `yd-themes-${uid("l")}`;
+    this.contentInput = makeTextarea(note.content, { rows: 7, ariaLabel: "按文" });
+    this.dateInput = makeInput(note.date, { type: "date", ariaLabel: "日期" });
+    this.themeInput = makeInput(note.theme, { placeholder: "如：性自命出、心性论", list: listThemeId, ariaLabel: "项目主题" });
+    form.appendChild(makeDatalist(listThemeId, getThemes(data)));
+    form.appendChild(this.field("按文", this.contentInput, { required: true }));
+    form.appendChild(
+      h(
+        "div",
+        { cls: "yd-field-row" },
+        this.field("日期", this.dateInput, { required: true }),
+        this.field("项目主题", this.themeInput)
+      )
+    );
+  }
+  afterBuild() {
+    this.contentInput.focus();
+  }
+  handleSubmit() {
+    this.trySubmit(async () => {
+      const note = await this.plugin.commit((data) => updateNote(data, {
+        id: this.noteId,
+        content: trimStr(this.contentInput.value),
+        date: trimStr(this.dateInput.value),
+        theme: trimStr(this.themeInput.value)
+      }));
+      new import_obsidian2.Notice("按已更新");
+      this.close();
+      if (this.onSaved) this.onSaved({ type: "note", passageId: note.passageId, noteId: note.id, theme: note.theme });
+    });
+  }
+};
+
+// src/database-modals.js
+var import_obsidian3 = require("obsidian");
+
+// src/database.js
+var DATABASE_EXPORT_FORMAT = "yuandian-workbench-database";
+var DATABASE_FORMAT_VERSION = 1;
+var EXPORT_FOLDER = "原典注疏导出";
+function clone(value) {
+  return JSON.parse(JSON.stringify(value));
+}
+function passageKey(passage) {
+  return `${passage.work}\0${passage.chapter}\0${passage.sentenceNo}`;
+}
+function editionKey(edition) {
+  return `${edition.work}\0${edition.name}`;
+}
+function summarizeData(data) {
+  const stats = getStats(data);
+  return {
+    works: stats.works,
+    passages: stats.passages,
+    editions: stats.editions,
+    readings: data.passages.reduce((total, passage) => total + passage.readings.length, 0),
+    commentaries: data.commentaries.length,
+    notes: data.notes.length
+  };
+}
+function formatSentenceNumbers(numbers) {
+  const nums = [...new Set(numbers.map(Number).filter(Number.isInteger))].sort((a, b) => a - b);
+  if (nums.length === 0) return "";
+  const parts = [];
+  let index = 0;
+  while (index < nums.length) {
+    let end = index;
+    while (end + 1 < nums.length && nums[end + 1] === nums[end] + 1) end += 1;
+    const length = end - index + 1;
+    if (length >= 3) {
+      parts.push(`${nums[index]}–${nums[end]}`);
+    } else {
+      for (let cursor = index; cursor <= end; cursor += 1) parts.push(String(nums[cursor]));
+    }
+    index = end + 1;
+  }
+  return `第 ${parts.join("、")} 句`;
+}
+function compactSentenceNumbers(numbers) {
+  const nums = [...new Set(numbers.map(Number).filter(Number.isInteger))].sort((a, b) => a - b);
+  const parts = [];
+  let index = 0;
+  while (index < nums.length) {
+    let end = index;
+    while (end + 1 < nums.length && nums[end + 1] === nums[end] + 1) end += 1;
+    const length = end - index + 1;
+    if (length >= 3) {
+      parts.push(`${nums[index]}-${nums[end]}`);
+    } else {
+      for (let cursor = index; cursor <= end; cursor += 1) parts.push(String(nums[cursor]));
+    }
+    index = end + 1;
+  }
+  return `第${parts.join("、")}句`;
+}
+function groupPassagesByChapter(passages, withSentences = false) {
+  const groups = [];
+  const byKey = /* @__PURE__ */ new Map();
+  for (const passage of passages) {
+    const key = `${passage.work}\0${passage.chapter}`;
+    let group = byKey.get(key);
+    if (!group) {
+      group = { work: passage.work, chapter: passage.chapter, count: 0 };
+      if (withSentences) group.sentenceNos = [];
+      byKey.set(key, group);
+      groups.push(group);
+    }
+    group.count += 1;
+    if (withSentences) group.sentenceNos.push(passage.sentenceNo);
+  }
+  return groups;
+}
+function describeDataGroups(data) {
+  return groupPassagesByChapter(getPassagesSorted(data)).map((group) => `《${group.work}》· ${group.chapter}（${group.count} 句）`);
+}
+function sanitizeFileComponent(value, maxLength = 44) {
+  const cleaned = String(value ?? "").replace(/[\\/:*?"<>|\r\n\t]/g, "_").replace(/\s+/g, " ").trim();
+  const safe = cleaned || "未命名";
+  return [...safe].slice(0, maxLength).join("");
+}
+function compactTimestamp(now = /* @__PURE__ */ new Date()) {
+  const yyyy = now.getFullYear();
+  const mm = String(now.getMonth() + 1).padStart(2, "0");
+  const dd = String(now.getDate()).padStart(2, "0");
+  const hh = String(now.getHours()).padStart(2, "0");
+  const mi = String(now.getMinutes()).padStart(2, "0");
+  const ss = String(now.getSeconds()).padStart(2, "0");
+  return `${yyyy}${mm}${dd}-${hh}${mi}${ss}`;
+}
+function buildExportPayload(data, scopeInput = {}, options = {}) {
+  const now = options.now instanceof Date ? options.now : /* @__PURE__ */ new Date();
+  if (!data || !Array.isArray(data.passages) || data.passages.length === 0) {
+    throw new Error("当前工作台还没有可导出的内容");
+  }
+  const type = scopeInput?.type;
+  const allPassages = getPassagesSorted(data);
+  let selected;
+  if (type === "all") {
+    selected = allPassages;
+  } else if (type === "work") {
+    const work = trimStr(scopeInput.work);
+    if (!work) throw new Error("请选择要导出的原典");
+    selected = allPassages.filter((passage) => passage.work === work);
+    if (selected.length === 0) throw new Error("所选原典没有可导出的句子");
+  } else if (type === "chapter") {
+    const work = trimStr(scopeInput.work);
+    const chapter = trimStr(scopeInput.chapter);
+    if (!work) throw new Error("请选择要导出的原典");
+    if (!chapter) throw new Error("请选择要导出的篇目");
+    selected = allPassages.filter((passage) => passage.work === work && passage.chapter === chapter);
+    if (selected.length === 0) throw new Error("所选篇目没有可导出的句子");
+  } else if (type === "sentences") {
+    const ids = new Set((Array.isArray(scopeInput.passageIds) ? scopeInput.passageIds : []).map(String));
+    if (ids.size === 0) throw new Error("请至少勾选一句要导出的句子");
+    selected = allPassages.filter((passage) => ids.has(passage.id));
+    if (selected.length === 0) throw new Error("所选句子不在当前数据库中");
+  } else {
+    throw new Error("未知的导出范围");
+  }
+  let scope;
+  if (type === "all") {
+    scope = { type: "all", label: "全部数据库", work: null, chapter: null, passages: [] };
+  } else if (type === "work") {
+    scope = { type: "work", label: `《${selected[0].work}》全部`, work: selected[0].work, chapter: null, passages: [] };
+  } else if (type === "chapter") {
+    scope = {
+      type: "chapter",
+      label: `《${selected[0].work}》· ${selected[0].chapter}`,
+      work: selected[0].work,
+      chapter: selected[0].chapter,
+      passages: []
+    };
+  } else {
+    const groups = groupPassagesByChapter(selected, true);
+    scope = {
+      type: "sentences",
+      label: groups.map((group) => `《${group.work}》· ${group.chapter} · ${formatSentenceNumbers(group.sentenceNos)}`).join("；"),
+      work: groups.length === 1 ? groups[0].work : null,
+      chapter: groups.length === 1 ? groups[0].chapter : null,
+      passages: selected.map((passage) => ({
+        work: passage.work,
+        chapter: passage.chapter,
+        sentenceNo: passage.sentenceNo
+      }))
+    };
+  }
+  const passageIds = new Set(selected.map((passage) => passage.id));
+  const usedEditionIds = /* @__PURE__ */ new Set();
+  for (const passage of selected) {
+    for (const reading of passage.readings) usedEditionIds.add(reading.editionId);
+  }
+  const exportData = {
+    editions: data.editions.filter((edition) => usedEditionIds.has(edition.id)).map(clone),
+    passages: selected.map(clone),
+    commentaries: data.commentaries.filter((commentary) => passageIds.has(commentary.passageId)).map(clone),
+    notes: data.notes.filter((note) => passageIds.has(note.passageId)).map(clone)
+  };
+  const payload = {
+    format: DATABASE_EXPORT_FORMAT,
+    formatVersion: DATABASE_FORMAT_VERSION,
+    exportedAt: now.toISOString(),
+    source: { pluginId: "yuandian-workbench", pluginVersion: trimStr(options.pluginVersion) || "1.0.0" },
+    scope,
+    counts: summarizeData(exportData),
+    data: exportData
+  };
+  return { payload, payloadFileName: `${exportFileBaseName(payload, now)}.json` };
+}
+function exportFileBaseName(payload, now = /* @__PURE__ */ new Date()) {
+  const scope = payload?.scope || { type: "all" };
+  let component = "全部";
+  if (scope.type === "work") {
+    component = sanitizeFileComponent(scope.work);
+  } else if (scope.type === "chapter") {
+    component = `${sanitizeFileComponent(scope.work, 24)}-${sanitizeFileComponent(scope.chapter, 24)}`;
+  } else if (scope.type === "sentences") {
+    const passages = payload?.data?.passages || [];
+    const groups = groupPassagesByChapter(passages, true);
+    if (groups.length === 1 && passages.length <= 6) {
+      const group = groups[0];
+      component = `${sanitizeFileComponent(group.work, 24)}-${sanitizeFileComponent(group.chapter, 24)}-${compactSentenceNumbers(group.sentenceNos)}`;
+    } else {
+      component = `选句${passages.length}句`;
+    }
+  }
+  return `原典注疏-${component}-${compactTimestamp(now)}`;
+}
+function validateDatabaseExport(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error("文件内容不是有效的 JSON 对象");
+  }
+  if (raw.format !== DATABASE_EXPORT_FORMAT) {
+    throw new Error("这不是原典注疏工作台导出的数据库文件（缺少格式标记）");
+  }
+  if (raw.formatVersion !== DATABASE_FORMAT_VERSION) {
+    throw new Error(`不支持的数据库文件版本：${raw.formatVersion ?? "缺失"}（当前支持版本 ${DATABASE_FORMAT_VERSION}）`);
+  }
+  if (!raw.data || typeof raw.data !== "object" || Array.isArray(raw.data)) {
+    throw new Error("数据库文件缺少 data 内容");
+  }
+  for (const key of ["editions", "passages", "commentaries", "notes"]) {
+    if (!Array.isArray(raw.data[key])) throw new Error(`数据库文件缺少 ${key} 列表`);
+  }
+  const incoming = normalizeData({ ...raw.data, settings: { autoOpen: true } });
+  if (incoming.passages.length === 0) throw new Error("导入文件里没有可用的原典句");
+  const uniqueIds = (list, label2) => {
+    const seen = /* @__PURE__ */ new Set();
+    for (const item of list) {
+      if (seen.has(item.id)) throw new Error(`导入文件里有重复的${label2} ID：${item.id}`);
+      seen.add(item.id);
+    }
+  };
+  uniqueIds(incoming.editions, "版本");
+  uniqueIds(incoming.passages, "原句");
+  uniqueIds(incoming.commentaries, "注");
+  uniqueIds(incoming.notes, "按");
+  const editionById = new Map(incoming.editions.map((edition) => [edition.id, edition]));
+  const passageIds = /* @__PURE__ */ new Set();
+  const sentenceKeys = /* @__PURE__ */ new Set();
+  for (const passage of incoming.passages) {
+    const key = passageKey(passage);
+    if (sentenceKeys.has(key)) {
+      throw new Error(`导入文件里有重复句目：《${passage.work}》· ${passage.chapter} · 第 ${passage.sentenceNo} 句`);
+    }
+    sentenceKeys.add(key);
+    passageIds.add(passage.id);
+    const seenEditions = /* @__PURE__ */ new Set();
+    for (const reading of passage.readings) {
+      const edition = editionById.get(reading.editionId);
+      if (!edition) {
+        throw new Error(`导入文件里的《${passage.work}》· ${passage.chapter} 第 ${passage.sentenceNo} 句引用了不存在的版本`);
+      }
+      if (edition.work !== passage.work) {
+        throw new Error(`导入文件里的版本“${edition.name}”不属于原典《${passage.work}》`);
+      }
+      if (seenEditions.has(reading.editionId)) {
+        throw new Error(`导入文件里的《${passage.work}》· ${passage.chapter} 第 ${passage.sentenceNo} 句存在重复版本`);
+      }
+      seenEditions.add(reading.editionId);
+    }
+  }
+  for (const commentary of incoming.commentaries) {
+    if (!passageIds.has(commentary.passageId)) throw new Error("导入文件里有注指向不存在的原句");
+  }
+  for (const note of incoming.notes) {
+    if (!passageIds.has(note.passageId)) throw new Error("导入文件里有按指向不存在的原句");
+  }
+  cleanupUnusedEditions(incoming);
+  let scope;
+  const rawScope = raw.scope && typeof raw.scope === "object" && !Array.isArray(raw.scope) ? raw.scope : {};
+  const scopeType = ["all", "work", "chapter", "sentences"].includes(rawScope.type) ? rawScope.type : "custom";
+  const label = trimStr(rawScope.label) || (scopeType === "all" ? "全部数据库" : `共 ${incoming.passages.length} 句`);
+  scope = {
+    type: scopeType,
+    label,
+    work: trimStr(rawScope.work) || null,
+    chapter: trimStr(rawScope.chapter) || null,
+    passages: (Array.isArray(rawScope.passages) ? rawScope.passages : []).filter((item) => item && typeof item === "object").map((item) => ({
+      work: trimStr(item.work),
+      chapter: trimStr(item.chapter),
+      sentenceNo: Math.floor(Number(item.sentenceNo) || 0)
+    }))
+  };
+  return {
+    format: DATABASE_EXPORT_FORMAT,
+    formatVersion: DATABASE_FORMAT_VERSION,
+    exportedAt: typeof raw.exportedAt === "string" ? raw.exportedAt : "",
+    scope,
+    data: incoming
+  };
+}
+function applyDatabaseImport(currentData, incomingData, mode = "merge", options = {}) {
+  const now = options.now || isoNow();
+  const summary = {
+    mode,
+    added: { works: 0, editions: 0, passages: 0, readings: 0, commentaries: 0, notes: 0 },
+    skipped: { readings: 0, commentaries: 0, notes: 0 },
+    removed: null,
+    touchedPassageIds: [],
+    addedPassageIds: [],
+    firstAddedPassageId: null
+  };
+  if (mode === "replace") {
+    summary.removed = summarizeData(currentData);
+    const copy = clone(incomingData);
+    currentData.editions = copy.editions || [];
+    currentData.passages = copy.passages || [];
+    currentData.commentaries = copy.commentaries || [];
+    currentData.notes = copy.notes || [];
+    summary.added = summarizeData(currentData);
+    summary.touchedPassageIds = currentData.passages.map((passage) => passage.id);
+    summary.addedPassageIds = [...summary.touchedPassageIds];
+    summary.firstAddedPassageId = summary.touchedPassageIds[0] || null;
+    return summary;
+  }
+  if (mode !== "merge") throw new Error("未知的导入方式");
+  const existingWorks = new Set(currentData.passages.map((passage) => passage.work));
+  const existingEditionByKey = new Map(currentData.editions.map((edition) => [editionKey(edition), edition]));
+  const usedIncomingEditions = /* @__PURE__ */ new Set();
+  for (const passage of incomingData.passages) {
+    for (const reading of passage.readings) usedIncomingEditions.add(reading.editionId);
+  }
+  const editionIdMap = /* @__PURE__ */ new Map();
+  for (const incomingEdition of incomingData.editions) {
+    if (!usedIncomingEditions.has(incomingEdition.id)) continue;
+    const key = editionKey(incomingEdition);
+    let target = existingEditionByKey.get(key);
+    if (!target) {
+      target = {
+        id: uid("e"),
+        work: incomingEdition.work,
+        name: incomingEdition.name,
+        citation: incomingEdition.citation || ""
+      };
+      currentData.editions.push(target);
+      existingEditionByKey.set(key, target);
+      summary.added.editions += 1;
+    } else if (!target.citation && incomingEdition.citation) {
+      target.citation = incomingEdition.citation;
+    }
+    editionIdMap.set(incomingEdition.id, target.id);
+  }
+  const existingPassageByKey = new Map(currentData.passages.map((passage) => [passageKey(passage), passage]));
+  const passageIdMap = /* @__PURE__ */ new Map();
+  const touchedIds = /* @__PURE__ */ new Set();
+  summary.touchedPassageIds = [];
+  const markTouched = (passageId) => {
+    if (touchedIds.has(passageId)) return;
+    touchedIds.add(passageId);
+    summary.touchedPassageIds.push(passageId);
+  };
+  for (const incomingPassage of incomingData.passages) {
+    const key = passageKey(incomingPassage);
+    let target = existingPassageByKey.get(key);
+    if (!target) {
+      target = {
+        id: uid("p"),
+        work: incomingPassage.work,
+        chapter: incomingPassage.chapter,
+        sentenceNo: incomingPassage.sentenceNo,
+        readings: [],
+        createdAt: incomingPassage.createdAt || now,
+        updatedAt: now
+      };
+      for (const reading of incomingPassage.readings) {
+        const editionId = editionIdMap.get(reading.editionId);
+        if (!editionId) continue;
+        target.readings.push({ id: uid("r"), editionId, text: reading.text });
+        summary.added.readings += 1;
+      }
+      currentData.passages.push(target);
+      existingPassageByKey.set(key, target);
+      summary.added.passages += 1;
+      summary.addedPassageIds.push(target.id);
+      if (!existingWorks.has(target.work)) {
+        existingWorks.add(target.work);
+        summary.added.works += 1;
+      }
+      passageIdMap.set(incomingPassage.id, target.id);
+      markTouched(target.id);
+    } else {
+      let changed = false;
+      for (const reading of incomingPassage.readings) {
+        const editionId = editionIdMap.get(reading.editionId);
+        if (!editionId) continue;
+        if (target.readings.some((entry) => entry.editionId === editionId)) {
+          summary.skipped.readings += 1;
+          continue;
+        }
+        target.readings.push({ id: uid("r"), editionId, text: reading.text });
+        summary.added.readings += 1;
+        changed = true;
+      }
+      if (changed) {
+        target.updatedAt = now;
+        markTouched(target.id);
+      }
+      passageIdMap.set(incomingPassage.id, target.id);
+    }
+  }
+  const passageById = new Map(currentData.passages.map((passage) => [passage.id, passage]));
+  const touchExistingPassage = (passageId) => {
+    const passage = passageById.get(passageId);
+    if (!passage) return;
+    passage.updatedAt = now;
+    markTouched(passageId);
+  };
+  const commentaryKeys = new Set(currentData.commentaries.map((commentary) => [
+    commentary.passageId,
+    commentary.author,
+    commentary.book || "",
+    commentary.publisher || "",
+    commentary.year || "",
+    commentary.page || "",
+    commentary.content
+  ].join("\0")));
+  for (const incomingCommentary of incomingData.commentaries) {
+    const targetPassageId = passageIdMap.get(incomingCommentary.passageId);
+    if (!targetPassageId) continue;
+    const key = [
+      targetPassageId,
+      incomingCommentary.author,
+      incomingCommentary.book || "",
+      incomingCommentary.publisher || "",
+      incomingCommentary.year || "",
+      incomingCommentary.page || "",
+      incomingCommentary.content
+    ].join("\0");
+    if (commentaryKeys.has(key)) {
+      summary.skipped.commentaries += 1;
+      continue;
+    }
+    currentData.commentaries.push({
+      id: uid("c"),
+      passageId: targetPassageId,
+      author: incomingCommentary.author,
+      book: incomingCommentary.book || "",
+      publisher: incomingCommentary.publisher || "",
+      year: incomingCommentary.year || "",
+      page: incomingCommentary.page || "",
+      content: incomingCommentary.content,
+      createdAt: incomingCommentary.createdAt || now,
+      updatedAt: now
+    });
+    commentaryKeys.add(key);
+    summary.added.commentaries += 1;
+    touchExistingPassage(targetPassageId);
+  }
+  const noteKeys = new Set(currentData.notes.map((note) => [note.passageId, note.content, note.date || "", note.theme || ""].join("\0")));
+  for (const incomingNote of incomingData.notes) {
+    const targetPassageId = passageIdMap.get(incomingNote.passageId);
+    if (!targetPassageId) continue;
+    const key = [targetPassageId, incomingNote.content, incomingNote.date || "", incomingNote.theme || ""].join("\0");
+    if (noteKeys.has(key)) {
+      summary.skipped.notes += 1;
+      continue;
+    }
+    currentData.notes.push({
+      id: uid("n"),
+      passageId: targetPassageId,
+      content: incomingNote.content,
+      date: incomingNote.date || now.slice(0, 10),
+      theme: incomingNote.theme || "",
+      createdAt: incomingNote.createdAt || now,
+      updatedAt: now
+    });
+    noteKeys.add(key);
+    summary.added.notes += 1;
+    touchExistingPassage(targetPassageId);
+  }
+  summary.firstAddedPassageId = summary.addedPassageIds[0] || summary.touchedPassageIds[0] || null;
+  return summary;
+}
+function previewDatabaseImport(currentData, incomingData, mode = "merge") {
+  const scratch = clone(currentData);
+  return applyDatabaseImport(scratch, incomingData, mode);
+}
+function importAdditionsTotal(summary) {
+  const added = summary?.added || {};
+  return (added.passages || 0) + (added.readings || 0) + (added.commentaries || 0) + (added.notes || 0) + (added.editions || 0);
+}
+
+// src/database-modals.js
+function pad2(value) {
+  return String(value).padStart(2, "0");
+}
+function formatDateTime(value) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return trimStr(value) || "未注明";
+  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())} ${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+}
+function formatDatabaseCounts(counts) {
+  return `${counts.works} 部原典 · ${counts.passages} 句 · ${counts.editions} 个版本 · ${counts.commentaries} 条注 · ${counts.notes} 条按`;
+}
+function makeOption(value, label) {
+  return h("option", { text: label, attrs: { value } });
+}
+var ExportDatabaseModal = class extends FormModal {
+  constructor(app, plugin, options = {}) {
+    super(app, plugin, { ...options, title: "导出数据库" });
+    this.initialWork = options.initialWork || "";
+    this.initialChapter = options.initialChapter || "";
+    this.chapterPreference = this.initialChapter;
+    this.selectedSentenceIds = /* @__PURE__ */ new Set();
+    this.pickerPassages = [];
+    this.currentPayload = null;
+    this.submitLabel = "导出文件";
+  }
+  buildForm(form) {
+    const data = this.plugin.data;
+    if (!data.passages || data.passages.length === 0) {
+      throw new Error("当前工作台还没有可导出的内容");
+    }
+    this.introEl = h("div", {
+      cls: "yd-db-intro",
+      text: "导出成可移植的 JSON 数据库文件。另一个原典注疏工作台可以在“导入数据库”里直接读入。选中一句时，会连同它的全部原典版本、全部注和全部按一起导出。"
+    });
+    form.appendChild(this.introEl);
+    this.scopeSelect = h("select", { cls: "yd-select", attrs: { "aria-label": "导出范围" } });
+    this.scopeSelect.appendChild(makeOption("all", "全部数据库"));
+    this.scopeSelect.appendChild(makeOption("work", "按原典（整部原典）"));
+    this.scopeSelect.appendChild(makeOption("chapter", "按篇目（原典中的一篇）"));
+    this.scopeSelect.appendChild(makeOption("sentences", "按句选择（任选若干句的全部内容）"));
+    form.appendChild(this.field("导出范围", this.scopeSelect, {
+      required: true,
+      hint: "按原典导出整部书的全部篇目；按篇目导出其中一篇；按句选择可勾选任意若干句。"
+    }));
+    const works = getWorks(data);
+    this.workSelect = h("select", { cls: "yd-select", attrs: { "aria-label": "导出原典" } });
+    for (const work of works) {
+      const count = data.passages.filter((passage) => passage.work === work).length;
+      this.workSelect.appendChild(makeOption(work, `${work}（${count} 句）`));
+    }
+    this.workSelect.value = works.includes(this.initialWork) ? this.initialWork : works[0];
+    this.workField = this.field("原典", this.workSelect, { required: true });
+    this.chapterSelect = h("select", { cls: "yd-select", attrs: { "aria-label": "导出篇目" } });
+    this.chapterField = this.field("篇目", this.chapterSelect, { required: true });
+    this.pickCountEl = h("span", { cls: "yd-pick-count", text: "已选 0 句" });
+    this.pickAllBtn = h("button", { cls: "yd-btn yd-btn-secondary yd-picker-btn", text: "全选当前", attrs: { type: "button" } });
+    this.pickClearBtn = h("button", { cls: "yd-btn yd-btn-secondary yd-picker-btn", text: "清空", attrs: { type: "button" } });
+    this.pickerEl = h("div", { cls: "yd-sentence-picker", dataset: { role: "sentence-picker" } });
+    const pickerTools = h(
+      "div",
+      { cls: "yd-picker-tools" },
+      h("div", { cls: "yd-picker-left" }, this.pickCountEl, this.pickAllBtn, this.pickClearBtn),
+      h("span", { cls: "yd-help", text: "列表可滚动；勾选单句即导出它的全部版本、注、按。" })
+    );
+    this.pickerField = h(
+      "div",
+      { cls: "yd-field" },
+      h("span", { cls: "yd-field-label", text: "勾选句子" }),
+      pickerTools,
+      this.pickerEl
+    );
+    form.appendChild(this.workField);
+    form.appendChild(this.chapterField);
+    form.appendChild(this.pickerField);
+    this.previewEl = h("div", { cls: "yd-db-preview", dataset: { role: "export-preview" }, attrs: { "aria-live": "polite" } });
+    form.appendChild(h(
+      "div",
+      { cls: "yd-field" },
+      h("span", { cls: "yd-field-label", text: "导出预览" }),
+      this.previewEl
+    ));
+    this.scopeSelect.addEventListener("change", () => this.onScopeTypeChange());
+    this.workSelect.addEventListener("change", () => this.onWorkChange());
+    this.chapterSelect.addEventListener("change", () => {
+      this.selectedSentenceIds.clear();
+      this.renderPicker();
+      this.updatePreview();
+    });
+    this.pickAllBtn.addEventListener("click", () => {
+      for (const passage of this.pickerPassages) this.selectedSentenceIds.add(passage.id);
+      this.renderPicker();
+      this.updatePreview();
+    });
+    this.pickClearBtn.addEventListener("click", () => {
+      this.selectedSentenceIds.clear();
+      this.renderPicker();
+      this.updatePreview();
+    });
+    this.onScopeTypeChange(true);
+  }
+  afterBuild() {
+    this.updatePreview();
+  }
+  onScopeTypeChange(initial = false) {
+    const type = this.scopeSelect.value;
+    this.selectedSentenceIds.clear();
+    this.workField.style.display = type === "all" ? "none" : "";
+    this.chapterField.style.display = type === "chapter" || type === "sentences" ? "" : "none";
+    this.pickerField.style.display = type === "sentences" ? "" : "none";
+    if (type === "chapter" || type === "sentences") {
+      this.refreshChapters(type === "sentences", initial);
+    }
+    if (type === "sentences") this.renderPicker();
+    if (!initial) this.updatePreview();
+  }
+  refreshChapters(includeAll, initial = false) {
+    const data = this.plugin.data;
+    const work = this.workSelect.value;
+    const chapters = getChapters(data, work);
+    const previous = initial ? this.chapterPreference : this.chapterSelect.value;
+    clear(this.chapterSelect);
+    if (includeAll) {
+      const count = data.passages.filter((passage) => passage.work === work).length;
+      this.chapterSelect.appendChild(makeOption("all", `全部篇目（${count} 句）`));
+    }
+    for (const chapter of chapters) {
+      const count = data.passages.filter((passage) => passage.work === work && passage.chapter === chapter).length;
+      this.chapterSelect.appendChild(makeOption(chapter, `${chapter}（${count} 句）`));
+    }
+    const values = [...this.chapterSelect.options].map((option) => option.value);
+    let desired = includeAll ? "all" : chapters[0];
+    if (previous && values.includes(previous)) {
+      desired = previous;
+    } else if (this.chapterPreference && values.includes(this.chapterPreference)) {
+      desired = this.chapterPreference;
+    }
+    this.chapterSelect.value = desired;
+    if (includeAll || !initial) this.chapterPreference = "";
+  }
+  onWorkChange() {
+    const type = this.scopeSelect.value;
+    this.selectedSentenceIds.clear();
+    if (type === "chapter" || type === "sentences") {
+      this.chapterSelect.value = "";
+      this.refreshChapters(type === "sentences");
+    }
+    if (type === "sentences") this.renderPicker();
+    this.updatePreview();
+  }
+  renderPicker() {
+    clear(this.pickerEl);
+    const data = this.plugin.data;
+    const work = this.workSelect.value;
+    const chapter = this.chapterSelect.value;
+    this.pickerPassages = getPassagesSorted(data).filter((passage) => passage.work === work && (chapter === "all" || passage.chapter === chapter));
+    if (this.pickerPassages.length === 0) {
+      this.pickerEl.appendChild(h("div", { cls: "yd-help", text: "当前条件下没有句子。" }));
+      this.updatePickCount();
+      return;
+    }
+    const groups = /* @__PURE__ */ new Map();
+    for (const passage of this.pickerPassages) {
+      if (!groups.has(passage.chapter)) groups.set(passage.chapter, []);
+      groups.get(passage.chapter).push(passage);
+    }
+    for (const [chapterName, passages] of groups) {
+      const groupEl = h("div", { cls: "yd-check-group" });
+      if (chapter === "all") {
+        groupEl.appendChild(h("div", { cls: "yd-check-group-title", text: `${chapterName} · ${passages.length} 句` }));
+      }
+      for (const passage of passages) {
+        const checkbox = h("input", {
+          attrs: {
+            type: "checkbox",
+            "aria-label": `第 ${passage.sentenceNo} 句 ${excerpt(passage.readings[0]?.text || "", 26)}`
+          },
+          dataset: { passageId: passage.id }
+        });
+        checkbox.checked = this.selectedSentenceIds.has(passage.id);
+        checkbox.addEventListener("change", () => {
+          if (checkbox.checked) this.selectedSentenceIds.add(passage.id);
+          else this.selectedSentenceIds.delete(passage.id);
+          this.updatePickCount();
+          this.updatePreview();
+        });
+        groupEl.appendChild(
+          h(
+            "label",
+            { cls: "yd-check-row" },
+            checkbox,
+            h("span", { cls: "yd-check-no", text: `第 ${passage.sentenceNo} 句` }),
+            h("span", { cls: "yd-check-text", text: excerpt(passage.readings[0]?.text || "", 42) })
+          )
+        );
+      }
+      this.pickerEl.appendChild(groupEl);
+    }
+    this.updatePickCount();
+  }
+  updatePickCount() {
+    if (this.pickCountEl) this.pickCountEl.textContent = `已选 ${this.selectedSentenceIds.size} 句`;
+    if (this.pickAllBtn) {
+      this.pickAllBtn.disabled = this.pickerPassages.length === 0 || this.pickerPassages.every((passage) => this.selectedSentenceIds.has(passage.id));
+    }
+    if (this.pickClearBtn) this.pickClearBtn.disabled = this.selectedSentenceIds.size === 0;
+  }
+  getScopeInput() {
+    const type = this.scopeSelect.value;
+    if (type === "work") return { type: "work", work: this.workSelect.value };
+    if (type === "chapter") return { type: "chapter", work: this.workSelect.value, chapter: this.chapterSelect.value };
+    if (type === "sentences") return { type: "sentences", passageIds: [...this.selectedSentenceIds] };
+    return { type: "all" };
+  }
+  updatePreview() {
+    if (!this.previewEl) return;
+    clear(this.previewEl);
+    this.currentPayload = null;
+    try {
+      const scope = this.getScopeInput();
+      if (scope.type === "sentences" && this.selectedSentenceIds.size === 0) {
+        this.previewEl.appendChild(h("div", { cls: "yd-help", text: "请先在上方勾选至少一句。勾选后这里会显示将导出的句目、数量和保存位置。" }));
+      } else {
+        const now = /* @__PURE__ */ new Date();
+        const { payload, payloadFileName } = buildExportPayload(this.plugin.data, scope, {
+          now,
+          pluginVersion: this.plugin.manifest?.version
+        });
+        this.currentPayload = payload;
+        this.previewEl.appendChild(
+          h(
+            "div",
+            { cls: "yd-export-card" },
+            h("div", { cls: "yd-db-preview-title", text: `将导出：${payload.scope.label}` }),
+            h("div", { cls: "yd-db-counts", text: formatDatabaseCounts(payload.counts) }),
+            h("div", { cls: "yd-db-groups", text: `包含：${describeDataGroups(payload.data).join("；")}` }),
+            h("div", {
+              cls: "yd-db-path",
+              text: `保存到：${EXPORT_FOLDER}/${payloadFileName}`
+            }),
+            h("div", { cls: "yd-help", text: `导出时间：${formatDateTime(now.toISOString())}；同一秒内重名时会自动加 -2、-3。` })
+          )
+        );
+      }
+    } catch (error) {
+      this.previewEl.appendChild(h("div", { cls: "yd-help", text: error?.message || String(error) }));
+    }
+    if (this.submitBtn) this.submitBtn.disabled = !this.currentPayload;
+  }
+  async handleSubmit() {
+    await this.trySubmit(async () => {
+      const scope = this.getScopeInput();
+      const now = /* @__PURE__ */ new Date();
+      const { payload } = buildExportPayload(this.plugin.data, scope, {
+        now,
+        pluginVersion: this.plugin.manifest?.version
+      });
+      const file = await this.plugin.writeDatabaseExport(payload, now);
+      new import_obsidian3.Notice(`已导出：${file.path}（${payload.counts.passages} 句）`);
+      this.close();
+      if (this.onSaved) this.onSaved({ type: "export", path: file.path, payload });
+    });
+    if (this.previewEl && this.previewEl.isConnected) this.updatePreview();
+  }
+};
+var ImportDatabaseModal = class extends FormModal {
+  constructor(app, plugin, options = {}) {
+    super(app, plugin, { ...options, title: "导入数据库" });
+    this.incoming = null;
+    this.sourceFileName = "";
+    this.currentSummary = null;
+    this.submitLabel = "合并导入";
+  }
+  buildForm(form) {
+    form.appendChild(h("div", {
+      cls: "yd-db-intro",
+      text: "选择另一个原典注疏工作台导出的 .json 数据库文件。先看预览，再选“合并到当前数据库”或“替换当前数据库”。"
+    }));
+    this.fileNameEl = h("span", { cls: "yd-file-name", text: "尚未选择文件" });
+    this.fileInput = h("input", {
+      cls: "yd-file-input",
+      attrs: { type: "file", accept: ".json,application/json", "aria-label": "选择数据库导出文件" }
+    });
+    const filePicker = h(
+      "label",
+      { cls: "yd-file-picker" },
+      this.fileInput,
+      h("span", { cls: "yd-file-btn", text: "选择导出文件…" }),
+      this.fileNameEl
+    );
+    form.appendChild(h(
+      "div",
+      { cls: "yd-field" },
+      h("span", { cls: "yd-field-label", text: "数据库文件" }),
+      filePicker,
+      h("span", { cls: "yd-help", text: "支持本工作台导出的 JSON 文件，最大 25 MB。文件可以放在电脑任意位置，不必先放进仓库。" })
+    ));
+    this.previewEl = h("div", { cls: "yd-db-preview", dataset: { role: "import-preview" }, attrs: { "aria-live": "polite" } });
+    form.appendChild(h(
+      "div",
+      { cls: "yd-field" },
+      h("span", { cls: "yd-field-label", text: "文件与导入预览" }),
+      this.previewEl
+    ));
+    this.modeSelect = h("select", { cls: "yd-select", attrs: { "aria-label": "导入方式" } });
+    this.modeSelect.appendChild(makeOption("merge", "合并到当前数据库（保留现有内容，只补入新增内容）"));
+    this.modeSelect.appendChild(makeOption("replace", "替换当前数据库（清空现有内容后导入）"));
+    this.modeSelect.disabled = true;
+    form.appendChild(this.field("导入方式", this.modeSelect, {
+      required: true,
+      hint: "合并：句目按原典、篇目、句号对齐；版本按名称复用；已有同名版本原文不覆盖；完全相同的注、按跳过。替换：整体改为文件里的内容。"
+    }));
+    this.replaceCheck = h("input", {
+      attrs: { type: "checkbox", "aria-label": "确认替换当前数据库" }
+    });
+    this.replaceLabel = h(
+      "label",
+      { cls: "yd-checkbox" },
+      this.replaceCheck,
+      h("span", { text: "我确认清空当前数据库，并整体替换为这个文件的内容" })
+    );
+    this.replaceWrap = h("div", { cls: "yd-replace-wrap" }, this.replaceLabel);
+    form.appendChild(this.replaceWrap);
+    this.fileInput.addEventListener("change", () => this.onFilePicked());
+    this.modeSelect.addEventListener("change", () => {
+      this.replaceCheck.checked = false;
+      this.renderPreview();
+    });
+    this.replaceCheck.addEventListener("change", () => this.updateControls());
+    this.renderPreview();
+  }
+  afterBuild() {
+    this.updateControls();
+  }
+  async onFilePicked() {
+    const file = this.fileInput.files && this.fileInput.files[0];
+    if (!file) return;
+    this.setError("");
+    this.incoming = null;
+    this.currentSummary = null;
+    this.sourceFileName = file.name || "未命名文件";
+    this.fileNameEl.textContent = this.sourceFileName;
+    this.modeSelect.disabled = true;
+    this.modeSelect.value = "merge";
+    this.replaceCheck.checked = false;
+    this.renderPreview();
+    try {
+      if (file.size > 25 * 1024 * 1024) throw new Error("文件超过 25 MB，无法导入");
+      const text2 = await file.text();
+      let raw;
+      try {
+        raw = JSON.parse(text2);
+      } catch {
+        throw new Error("文件不是有效的 JSON，可能已损坏或不是数据库导出文件");
+      }
+      this.incoming = validateDatabaseExport(raw);
+      this.modeSelect.disabled = false;
+      this.modeSelect.value = "merge";
+      this.replaceCheck.checked = false;
+    } catch (error) {
+      this.incoming = null;
+      this.setError(`读取失败：${error?.message || String(error)}`);
+    } finally {
+      this.fileInput.value = "";
+    }
+    this.renderPreview();
+  }
+  renderPreview() {
+    if (!this.previewEl) return;
+    clear(this.previewEl);
+    this.currentSummary = null;
+    const incoming = this.incoming;
+    if (!incoming) {
+      this.previewEl.appendChild(h("div", {
+        cls: "yd-help",
+        text: "尚未载入可用文件。选择导出文件后，这里会显示导出范围、包含的篇目和将发生的变化。"
+      }));
+      this.updateControls();
+      return;
+    }
+    const incomingData = incoming.data;
+    const counts = summarizeData(incomingData);
+    const mode = this.modeSelect.value;
+    const currentCounts = summarizeData(this.plugin.data);
+    let summary;
+    try {
+      summary = previewDatabaseImport(this.plugin.data, incomingData, mode);
+    } catch (error) {
+      this.previewEl.appendChild(h("div", { cls: "yd-db-warning", text: `无法预览导入结果：${error?.message || String(error)}` }));
+      this.updateControls();
+      return;
+    }
+    this.currentSummary = summary;
+    const fileCard = h("div", { cls: "yd-db-file-card" });
+    fileCard.appendChild(h("div", { cls: "yd-db-preview-title", text: `文件范围：${incoming.scope.label}` }));
+    fileCard.appendChild(h("div", {
+      cls: "yd-db-meta",
+      text: `导出时间：${formatDateTime(incoming.exportedAt)} · 来源文件：${this.sourceFileName}`
+    }));
+    fileCard.appendChild(h("div", { cls: "yd-db-counts", text: formatDatabaseCounts(counts) }));
+    fileCard.appendChild(h("div", { cls: "yd-db-groups", text: `包含：${describeDataGroups(incomingData).join("；")}` }));
+    this.previewEl.appendChild(fileCard);
+    const plan = h("div", { cls: ["yd-db-plan", mode === "replace" && "is-danger"] });
+    if (mode === "merge") {
+      const total = importAdditionsTotal(summary);
+      plan.appendChild(h("div", { cls: "yd-db-plan-title", text: `合并到当前数据库（当前 ${currentCounts.passages} 句）` }));
+      if (total > 0) {
+        plan.appendChild(h("div", {
+          cls: "yd-db-plan-text",
+          text: `将新增：${summary.added.passages} 句、${summary.added.editions} 个版本、${summary.added.readings} 条读法、${summary.added.commentaries} 条注、${summary.added.notes} 条按。当前已有内容全部保留；同名版本已有原文时不覆盖。`
+        }));
+        if (summary.skipped.readings || summary.skipped.commentaries || summary.skipped.notes) {
+          plan.appendChild(h("div", {
+            cls: "yd-help",
+            text: `已有而跳过的内容：读法 ${summary.skipped.readings} 条、相同的注 ${summary.skipped.commentaries} 条、相同的按 ${summary.skipped.notes} 条。`
+          }));
+        }
+      } else {
+        plan.appendChild(h("div", {
+          cls: "yd-db-warning",
+          text: "这个文件里的内容在当前数据库中都已存在，合并不会新增任何内容。若想用文件覆盖当前数据库，可把导入方式改为“替换当前数据库”。"
+        }));
+      }
+    } else {
+      plan.appendChild(h("div", { cls: "yd-db-plan-title is-danger", text: "替换当前数据库" }));
+      plan.appendChild(h("div", {
+        cls: "yd-db-warning",
+        text: `将清空当前数据库（${formatDatabaseCounts(currentCounts)}），整体替换为文件中的内容（${formatDatabaseCounts(summary.added)}）。当前独有的原典、注、按不会保留。`
+      }));
+      plan.appendChild(h("div", {
+        cls: "yd-help",
+        text: "替换前需要勾选下方确认项。此操作无法在工作台内撤销；如不确定，先取消并导出一份当前数据库作备份。"
+      }));
+    }
+    this.previewEl.appendChild(plan);
+    this.updateControls();
+  }
+  updateControls() {
+    if (!this.modeSelect) return;
+    const hasIncoming = Boolean(this.incoming);
+    const replacing = hasIncoming && this.modeSelect.value === "replace";
+    this.replaceWrap.style.display = replacing ? "" : "none";
+    this.replaceCheck.disabled = !replacing;
+    if (!replacing) this.replaceCheck.checked = false;
+    this.modeSelect.disabled = !hasIncoming;
+    if (this.submitBtn) {
+      let enabled = false;
+      if (hasIncoming) {
+        if (replacing) enabled = this.replaceCheck.checked;
+        else enabled = Boolean(this.currentSummary) && importAdditionsTotal(this.currentSummary) > 0;
+      }
+      this.submitBtn.disabled = !enabled;
+      this.submitBtn.textContent = replacing ? "替换并导入" : "合并导入";
+      this.submitBtn.classList.toggle("yd-btn-danger", replacing);
+      this.submitBtn.classList.toggle("yd-btn-primary", !replacing);
+    }
+  }
+  async handleSubmit() {
+    await this.trySubmit(async () => {
+      if (!this.incoming) throw new Error("请先选择要导入的数据库文件");
+      const mode = this.modeSelect.value;
+      if (mode === "replace" && !this.replaceCheck.checked) {
+        throw new Error("替换当前数据库前，请先勾选确认项");
+      }
+      const incomingData = this.incoming.data;
+      const summary = await this.plugin.commit((data) => applyDatabaseImport(data, incomingData, mode));
+      const message = mode === "replace" ? `已替换当前数据库：${formatDatabaseCounts(summary.added)}` : `已合并导入：新增 ${summary.added.passages} 句、${summary.added.editions} 个版本、${summary.added.readings} 条读法、${summary.added.commentaries} 条注、${summary.added.notes} 条按`;
+      new import_obsidian3.Notice(message);
+      this.close();
+      if (this.onSaved) this.onSaved({ type: "database", mode, summary });
+    });
+    if (this.previewEl && this.previewEl.isConnected) this.renderPreview();
+  }
+};
+
+// src/view.js
+var SCOPE_TITLES = {
+  all: "检索全部：原典 + 注（含出处：人名、书名、出版社、出版时间、页码）+ 按（含日期、主题）；结果保留整张句卡",
+  original: "只检索原典原文；结果中收起注与按",
+  commentary: "只检索注文与出处（人名、书名、出版社、出版时间、页码）；结果只列命中的注",
+  note: "只检索自己的按（含日期、项目主题）；结果只列命中的按"
+};
+function defaultState() {
+  return { work: "all", chapter: "all", edition: "all", theme: "all", scope: "all", query: "" };
+}
+var WorkbenchView = class extends import_obsidian4.ItemView {
+  constructor(leaf, plugin) {
+    super(leaf);
+    this.plugin = plugin;
+    this.state = defaultState();
+    this.lastResult = null;
+    this.root = null;
+  }
+  getViewType() {
+    return VIEW_TYPE;
+  }
+  getDisplayText() {
+    return "原典注疏工作台";
+  }
+  getIcon() {
+    return "library-big";
+  }
+  async onOpen() {
+    this.contentEl.addClass("yd-view");
+    this.contentEl.empty();
+    this.root = h("div", { cls: "yd-workbench" });
+    this.headerEl = h("header", { cls: "yd-header" });
+    this.topEl = h("div", { cls: "yd-top" });
+    this.topInner = h("div", { cls: "yd-top-inner" });
+    this.resultsEl = h("main", { cls: "yd-results", attrs: { "aria-live": "polite" } });
+    this.topEl.appendChild(this.topInner);
+    this.root.appendChild(this.headerEl);
+    this.root.appendChild(this.topEl);
+    this.root.appendChild(this.resultsEl);
+    this.contentEl.appendChild(this.root);
+    this.buildHeader();
+    this.buildTop();
+    this.root.addEventListener("click", (event) => this.handleClick(event));
+    this.renderAll();
+  }
+  async onClose() {
+    this.root = null;
+    this.contentEl.removeClass("yd-view");
+    this.contentEl.empty();
+  }
+  get data() {
+    return this.plugin.data;
+  }
+  /* ---------------------------- 骨架 ---------------------------- */
+  buildHeader() {
+    clear(this.headerEl);
+    this.statsEl = h("div", { cls: "yd-stats", dataset: { role: "stats" } });
+    const brand = h(
+      "div",
+      { cls: "yd-brand" },
+      h("div", { cls: "yd-mark", text: "疏", attrs: { "aria-hidden": "true" } }),
+      h(
+        "div",
+        { cls: "yd-brand-text" },
+        h("div", { cls: "yd-title-row" }, h("h1", { cls: "yd-title", text: "原典注疏" }), h("span", { cls: "yd-kicker", text: "工作台" })),
+        this.statsEl
+      )
+    );
+    const actions = h(
+      "div",
+      { cls: "yd-header-actions" },
+      actionButton({
+        iconName: "upload",
+        label: "批量导入",
+        action: "open-import",
+        cls: "yd-header-btn",
+        title: "整篇导入原文，自动分句编号；也可导入另一版本合并到已有句"
+      }),
+      actionButton({
+        iconName: "plus",
+        label: "原典",
+        action: "open-add-passage",
+        cls: "yd-header-btn is-primary",
+        title: "添加一句原典原文"
+      }),
+      actionButton({
+        iconName: "message-square-plus",
+        label: "注",
+        action: "open-add-commentary",
+        cls: "yd-header-btn",
+        title: "添加一条他人的注，注明人名、书名、页码"
+      }),
+      actionButton({
+        iconName: "pen-line",
+        label: "按",
+        action: "open-add-note",
+        cls: "yd-header-btn",
+        title: "添加一条自己的按，可记日期与项目主题"
+      }),
+      actionButton({
+        iconName: "download",
+        label: "导出数据库",
+        action: "open-export-db",
+        cls: "yd-header-btn is-quiet",
+        title: "选择范围导出数据库文件，可交给另一个工作台导入"
+      }),
+      actionButton({
+        iconName: "database",
+        label: "导入数据库",
+        action: "open-import-db",
+        cls: "yd-header-btn is-quiet",
+        title: "导入从另一个工作台导出的数据库文件"
+      })
+    );
+    this.headerEl.appendChild(brand);
+    this.headerEl.appendChild(actions);
+  }
+  buildTop() {
+    clear(this.topInner);
+    this.searchInput = h("input", {
+      cls: "yd-search-input",
+      attrs: {
+        type: "search",
+        placeholder: "检索原典、注、按… 多个词用空格隔开",
+        "aria-label": "检索关键词",
+        autocomplete: "off",
+        spellcheck: "false"
+      }
+    });
+    this.searchInput.value = this.state.query;
+    this.searchClearBtn = iconButton("x", "清空关键词", { action: "clear-query", cls: "yd-search-clear" });
+    const searchField = h(
+      "div",
+      { cls: "yd-search-field" },
+      icon("search", "yd-search-icon"),
+      this.searchInput,
+      this.searchClearBtn
+    );
+    this.scopeEl = h("div", { cls: "yd-scope", attrs: { role: "group", "aria-label": "检索范围" } });
+    this.searchRow = h("div", { cls: "yd-search-row" }, searchField, this.scopeEl);
+    this.filtersEl = h("div", { cls: "yd-filters", attrs: { role: "group", "aria-label": "筛选条件" } });
+    this.summaryEl = h("div", { cls: "yd-summary", attrs: { "aria-live": "polite" } });
+    this.topInner.appendChild(this.searchRow);
+    this.topInner.appendChild(this.filtersEl);
+    this.topInner.appendChild(this.summaryEl);
+    this.searchInput.addEventListener("input", () => this.onSearchInput());
+    this.searchInput.addEventListener("search", () => this.onSearchInput());
+    this.filtersEl.addEventListener("change", (event) => {
+      const target = event.target instanceof Element ? event.target.closest("select[data-filter]") : null;
+      if (!target) return;
+      this.onFilterChange(target.dataset.filter, target.value);
+    });
+  }
+  /* ---------------------------- 状态与渲染入口 ---------------------------- */
+  syncState() {
+    const data = this.data;
+    const works = getWorks(data);
+    if (this.state.work !== "all" && !works.includes(this.state.work)) {
+      this.state.work = "all";
+      this.state.chapter = "all";
+      this.state.edition = "all";
+    }
+    if (this.state.work === "all") {
+      this.state.chapter = "all";
+      this.state.edition = "all";
+    } else {
+      const chapters = getChapters(data, this.state.work);
+      if (this.state.chapter !== "all" && !chapters.includes(this.state.chapter)) this.state.chapter = "all";
+      const editions = getEditions(data, this.state.work);
+      if (this.state.edition !== "all" && !editions.some((edition) => edition.id === this.state.edition)) {
+        this.state.edition = "all";
+      }
+    }
+    if (this.state.theme !== "all" && !getThemes(data).includes(this.state.theme)) this.state.theme = "all";
+    if (!SCOPES.includes(this.state.scope)) this.state.scope = "all";
+  }
+  /** 插件保存后由主类调用；即使视图在后台标签也保持数据同步。 */
+  syncAndRender() {
+    if (!this.root) return;
+    this.renderAll();
+  }
+  renderAll() {
+    if (!this.root) return;
+    this.syncState();
+    if (this.searchInput.value !== this.state.query) this.searchInput.value = this.state.query;
+    this.renderHeaderStats();
+    this.renderFilters();
+    this.lastResult = searchPassages(this.data, this.state);
+    this.renderScopeButtons();
+    this.renderSummary();
+    this.renderResults(this.lastResult);
+    this.updateClearButtons();
+  }
+  refreshResults() {
+    if (!this.root) return;
+    this.lastResult = searchPassages(this.data, this.state);
+    this.renderScopeButtons();
+    this.renderSummary();
+    this.renderResults(this.lastResult);
+    this.updateClearButtons();
+  }
+  renderHeaderStats() {
+    if (!this.statsEl) return;
+    const stats = getStats(this.data);
+    if (stats.passages === 0) {
+      this.statsEl.textContent = "尚未录入原典 · 先添加第一句，或批量导入一整篇";
+      return;
+    }
+    this.statsEl.textContent = `${stats.works} 部原典 · ${stats.passages} 句 · ${stats.editions} 个版本 · ${stats.commentaries} 条注 · ${stats.notes} 条按`;
+  }
+  /* ---------------------------- 筛选器 ---------------------------- */
+  makeFilter(label, name, options, value, disabled = false) {
+    const select = h("select", {
+      cls: "yd-filter-select",
+      attrs: {
+        "aria-label": label,
+        "data-filter": name,
+        disabled: disabled || void 0
+      }
+    });
+    for (const option of options) {
+      select.appendChild(h("option", {
+        text: option.label,
+        attrs: { value: option.value, disabled: option.disabled || void 0 }
+      }));
+    }
+    select.value = value;
+    return h("label", { cls: ["yd-filter", disabled && "is-disabled"] }, h("span", { cls: "yd-filter-label", text: label }), select);
+  }
+  renderFilters() {
+    if (!this.filtersEl) return;
+    clear(this.filtersEl);
+    const data = this.data;
+    const state = this.state;
+    const passages = data.passages;
+    const works = getWorks(data);
+    const workOptions = [{ value: "all", label: `全部原典（${passages.length} 句）` }];
+    for (const work of works) {
+      const count = passages.filter((passage) => passage.work === work).length;
+      workOptions.push({ value: work, label: `${work}（${count} 句）` });
+    }
+    this.filtersEl.appendChild(this.makeFilter("原典", "work", workOptions, state.work, works.length === 0));
+    if (state.work === "all") {
+      this.filtersEl.appendChild(this.makeFilter("篇目", "chapter", [{ value: "all", label: "先选原典" }], "all", true));
+      this.filtersEl.appendChild(this.makeFilter("版本", "edition", [{ value: "all", label: "先选原典" }], "all", true));
+    } else {
+      const inWork = passages.filter((passage) => passage.work === state.work);
+      const chapters = getChapters(data, state.work);
+      const chapterOptions = [{ value: "all", label: `全部篇目（${inWork.length} 句）` }];
+      for (const chapter of chapters) {
+        chapterOptions.push({
+          value: chapter,
+          label: `${chapter}（${inWork.filter((passage) => passage.chapter === chapter).length} 句）`
+        });
+      }
+      this.filtersEl.appendChild(this.makeFilter("篇目", "chapter", chapterOptions, state.chapter));
+      const editions = getEditions(data, state.work);
+      const editionOptions2 = [{ value: "all", label: `全部版本（${inWork.length} 句）` }];
+      for (const edition of editions) {
+        const count = inWork.filter((passage) => passage.readings.some((reading) => reading.editionId === edition.id)).length;
+        editionOptions2.push({ value: edition.id, label: `${edition.name}（${count} 句）` });
+      }
+      this.filtersEl.appendChild(this.makeFilter("版本", "edition", editionOptions2, state.edition));
+    }
+    const themes = getThemes(data);
+    const themeOptions = [{ value: "all", label: themes.length ? `全部主题（${data.notes.length} 条按）` : "全部主题" }];
+    for (const theme of themes) {
+      const count = data.notes.filter((note) => note.theme === theme).length;
+      themeOptions.push({ value: theme, label: `${theme}（${count} 条）` });
+    }
+    this.filtersEl.appendChild(this.makeFilter("主题", "theme", themeOptions, state.theme, themes.length === 0));
+    const active = this.hasActiveConditions();
+    const clearBtn = actionButton({
+      iconName: "rotate-ccw",
+      label: this.state.query || this.state.scope !== "all" ? "清除全部" : "清除筛选",
+      action: "clear-filters",
+      cls: "yd-btn-ghost yd-clear-btn",
+      title: "清除全部筛选条件、检索范围与关键词"
+    });
+    clearBtn.disabled = !active;
+    this.filtersEl.appendChild(clearBtn);
+  }
+  onFilterChange(name, value) {
+    if (name === "work") {
+      this.state.work = value;
+      this.state.chapter = "all";
+      this.state.edition = "all";
+    } else if (name === "chapter") {
+      this.state.chapter = value;
+    } else if (name === "edition") {
+      this.state.edition = value;
+    } else if (name === "theme") {
+      this.state.theme = value;
+    }
+    this.syncState();
+    this.renderAll();
+  }
+  hasActiveConditions() {
+    const state = this.state;
+    return state.work !== "all" || state.chapter !== "all" || state.edition !== "all" || state.theme !== "all" || state.scope !== "all" || Boolean(state.query.trim());
+  }
+  updateClearButtons() {
+    if (this.searchClearBtn) {
+      this.searchClearBtn.classList.toggle("is-visible", Boolean(this.state.query));
+    }
+    const clearBtn = this.filtersEl?.querySelector('[data-action="clear-filters"]');
+    if (clearBtn) {
+      clearBtn.disabled = !this.hasActiveConditions();
+      const label = clearBtn.querySelector(".yd-btn-label");
+      if (label) label.textContent = this.state.query || this.state.scope !== "all" ? "清除全部" : "清除筛选";
+    }
+  }
+  clearAll() {
+    this.state = defaultState();
+    this.searchInput.value = "";
+    this.renderAll();
+    this.searchInput.focus();
+  }
+  clearQuery() {
+    this.state.query = "";
+    this.searchInput.value = "";
+    this.refreshResults();
+    this.searchInput.focus();
+  }
+  onSearchInput() {
+    this.state.query = this.searchInput.value;
+    this.refreshResults();
+  }
+  setScope(scope) {
+    if (!SCOPES.includes(scope)) return;
+    this.state.scope = scope;
+    this.refreshResults();
+  }
+  /* ---------------------------- 范围、统计栏 ---------------------------- */
+  renderScopeButtons() {
+    if (!this.scopeEl) return;
+    clear(this.scopeEl);
+    this.scopeEl.appendChild(h("span", { cls: "yd-scope-caption", text: "检索范围" }));
+    const result = this.lastResult;
+    for (const scope of SCOPES) {
+      const count = result?.hasQuery ? result.scopeCounts[scope] : null;
+      const active = this.state.scope === scope;
+      this.scopeEl.appendChild(
+        h(
+          "button",
+          {
+            cls: ["yd-scope-btn", active && "is-active"],
+            attrs: {
+              type: "button",
+              title: SCOPE_TITLES[scope],
+              "aria-pressed": active ? "true" : "false",
+              "data-action": "set-scope",
+              "data-scope": scope
+            }
+          },
+          h("span", { cls: "yd-scope-label", text: SCOPE_LABELS[scope] }),
+          count !== null ? h("span", { cls: "yd-scope-count", text: String(count) }) : null
+        )
+      );
+    }
+  }
+  renderSummary() {
+    if (!this.summaryEl) return;
+    clear(this.summaryEl);
+    const result = this.lastResult;
+    if (!result) return;
+    const left = h("div", { cls: "yd-summary-left" });
+    left.appendChild(h("span", { cls: "yd-summary-main", text: `显示 ${result.cards.length} / ${result.totalPassages} 句` }));
+    if (result.hasQuery) {
+      left.appendChild(h("span", { cls: "yd-summary-sep", text: "·" }));
+      left.appendChild(h("span", {
+        cls: "yd-summary-hits",
+        text: `命中：原典 ${result.hitCounts.original} 处 · 注 ${result.hitCounts.commentary} 条 · 按 ${result.hitCounts.note} 条`
+      }));
+    }
+    this.summaryEl.appendChild(left);
+    const notes = [];
+    if (this.state.scope !== "all" && !result.hasQuery) {
+      notes.push(`已选范围「${SCOPE_LABELS[this.state.scope]}」，输入关键词后生效`);
+    } else if (this.state.scope !== "all" && result.hasQuery) {
+      notes.push(`当前只显示命中的「${SCOPE_LABELS[this.state.scope]}」`);
+    }
+    if (this.state.theme !== "all") notes.push(`只看主题“${this.state.theme}”的按`);
+    if (this.state.edition !== "all") notes.push("原典只显示所选版本");
+    if (notes.length) {
+      this.summaryEl.appendChild(h("div", { cls: "yd-summary-note", text: notes.join(" · ") }));
+    }
+  }
+  /* ---------------------------- 结果列表 ---------------------------- */
+  renderResults(result = searchPassages(this.data, this.state)) {
+    if (!this.resultsEl) return;
+    clear(this.resultsEl);
+    const data = this.data;
+    if (data.passages.length === 0) {
+      this.renderEmptyOnboarding();
+      return;
+    }
+    if (result.cards.length === 0) {
+      this.renderEmptyResults(result);
+      return;
+    }
+    const groups = /* @__PURE__ */ new Map();
+    for (const card of result.cards) {
+      const work = card.passage.work;
+      if (!groups.has(work)) groups.set(work, []);
+      groups.get(work).push(card);
+    }
+    for (const [work, cards] of groups) {
+      const group = h("section", { cls: "yd-work-group", attrs: { "aria-label": `《${work}》` } });
+      group.appendChild(
+        h(
+          "div",
+          { cls: "yd-work-head" },
+          h("h2", { cls: "yd-work-title", text: work }),
+          h("span", { cls: "yd-work-count", text: `${cards.length} 句` })
+        )
+      );
+      for (const card of cards) group.appendChild(this.buildCard(card, result));
+      this.resultsEl.appendChild(group);
+    }
+  }
+  buildCard(card, result) {
+    const { passage, readings, commentaries, notes, contextReading } = card;
+    const article = h("article", {
+      cls: ["yd-card", card.focused && "is-focused"],
+      dataset: { passageId: passage.id },
+      attrs: { "aria-label": `《${passage.work}》${passage.chapter} 第 ${passage.sentenceNo} 句` }
+    });
+    const actions = h(
+      "div",
+      { cls: "yd-card-actions" },
+      actionButton({
+        iconName: "plus",
+        label: "版本",
+        action: "add-reading",
+        dataset: { passageId: passage.id },
+        cls: "yd-card-action",
+        title: "为这一句添加另一版本的原文",
+        ariaLabel: "添加版本"
+      }),
+      actionButton({
+        iconName: "message-square-plus",
+        label: "注",
+        action: "add-commentary",
+        dataset: { passageId: passage.id },
+        cls: "yd-card-action",
+        title: "为这一句添加注（人名、书名、页码）",
+        ariaLabel: "添加注"
+      }),
+      actionButton({
+        iconName: "pen-line",
+        label: "按",
+        action: "add-note",
+        dataset: { passageId: passage.id },
+        cls: "yd-card-action",
+        title: "为这一句添加自己的按（日期、项目主题）",
+        ariaLabel: "添加按"
+      }),
+      iconButton("pencil", "编辑篇目与句号", {
+        action: "edit-passage-meta",
+        dataset: { passageId: passage.id },
+        cls: "yd-card-icon"
+      }),
+      iconButton("trash-2", "删除整句及其注、按", {
+        action: "delete-passage",
+        dataset: { passageId: passage.id },
+        cls: "yd-card-icon is-danger"
+      })
+    );
+    const head = h(
+      "header",
+      { cls: "yd-card-head" },
+      h(
+        "div",
+        { cls: "yd-card-id" },
+        h("span", { cls: "yd-sentence-no", text: `第 ${passage.sentenceNo} 句` }),
+        h("span", { cls: "yd-chapter", text: `篇目 · ${passage.chapter}` })
+      ),
+      actions
+    );
+    article.appendChild(head);
+    const body = h("div", { cls: "yd-card-body" });
+    if (contextReading) {
+      const ctx = h("div", { cls: "yd-original-context" });
+      const editionName = contextReading.edition?.name || "未知版本";
+      ctx.appendChild(
+        h(
+          "div",
+          { cls: "yd-original-context-head" },
+          h("span", { cls: "yd-context-tag", text: "原句" }),
+          h("span", { cls: "yd-context-edition", text: editionName })
+        )
+      );
+      ctx.appendChild(h("p", { cls: "yd-context-text", text: contextReading.text }));
+      body.appendChild(ctx);
+    }
+    if (readings.length > 0) {
+      const wrap = h("div", { cls: "yd-readings" });
+      for (const reading of readings) wrap.appendChild(this.buildReading(passage, reading, result.terms));
+      body.appendChild(wrap);
+    }
+    if (commentaries.length > 0) body.appendChild(this.buildCommentarySection(commentaries, result.terms));
+    if (notes.length > 0) body.appendChild(this.buildNoteSection(notes, result.terms));
+    article.appendChild(body);
+    return article;
+  }
+  buildReading(passage, reading, terms) {
+    const edition = reading.edition || getEdition(this.data, reading.editionId);
+    const meta = h(
+      "div",
+      { cls: "yd-reading-head" },
+      h("span", { cls: "yd-version-tag", text: "版本" }),
+      h("span", { cls: "yd-edition-name", text: edition?.name || "未知版本" }),
+      edition?.citation ? h("span", { cls: "yd-edition-citation", text: edition.citation }) : null,
+      h(
+        "div",
+        { cls: "yd-item-actions" },
+        iconButton("pencil", "编辑此版本原文", {
+          action: "edit-reading",
+          dataset: { passageId: passage.id, readingId: reading.id }
+        }),
+        iconButton("trash-2", "删除此版本原文", {
+          action: "delete-reading",
+          dataset: { passageId: passage.id, readingId: reading.id },
+          cls: "is-danger"
+        })
+      )
+    );
+    const textEl = h("p", { cls: "yd-original-text" });
+    appendHighlighted(textEl, reading.text, terms);
+    return h("div", { cls: "yd-reading", dataset: { readingId: reading.id } }, meta, textEl);
+  }
+  buildCommentarySection(commentaries, terms) {
+    const section = h("section", { cls: "yd-annotations yd-commentaries", attrs: { "aria-label": "注" } });
+    section.appendChild(
+      h(
+        "div",
+        { cls: "yd-section-head" },
+        h("span", { cls: "yd-section-label", text: "注" }),
+        h("span", { cls: "yd-section-count", text: `${commentaries.length} 条` })
+      )
+    );
+    for (const commentary of commentaries) {
+      const authorEl = h("span", { cls: "yd-author" });
+      appendHighlighted(authorEl, commentary.author, terms);
+      const sourceEl = h("span", { cls: "yd-source" });
+      if (commentary.book) {
+        const bookEl = h("span", { cls: "yd-book" });
+        bookEl.append("《");
+        appendHighlighted(bookEl, commentary.book, terms);
+        bookEl.append("》");
+        sourceEl.appendChild(bookEl);
+      } else {
+        sourceEl.appendChild(h("span", { cls: "yd-missing", text: "书名待补" }));
+      }
+      sourceEl.appendChild(h("span", { cls: "yd-dot", text: "·" }));
+      if (commentary.publisher) {
+        const publisherEl = h("span", { cls: "yd-publisher" });
+        publisherEl.append("出版社 ");
+        appendHighlighted(publisherEl, commentary.publisher, terms);
+        sourceEl.appendChild(publisherEl);
+      } else {
+        sourceEl.appendChild(h("span", { cls: "yd-missing", text: "出版社待补" }));
+      }
+      sourceEl.appendChild(h("span", { cls: "yd-dot", text: "·" }));
+      if (commentary.year) {
+        const yearEl = h("span", { cls: "yd-year" });
+        yearEl.append("出版时间 ");
+        appendHighlighted(yearEl, commentary.year, terms);
+        sourceEl.appendChild(yearEl);
+      } else {
+        sourceEl.appendChild(h("span", { cls: "yd-missing", text: "出版时间待补" }));
+      }
+      sourceEl.appendChild(h("span", { cls: "yd-dot", text: "·" }));
+      if (commentary.page) {
+        const pageEl = h("span", { cls: "yd-page" });
+        pageEl.append("页码 ");
+        appendHighlighted(pageEl, commentary.page, terms);
+        sourceEl.appendChild(pageEl);
+      } else {
+        sourceEl.appendChild(h("span", { cls: "yd-missing", text: "页码待补" }));
+      }
+      const head = h(
+        "div",
+        { cls: "yd-commentary-head" },
+        authorEl,
+        sourceEl,
+        h(
+          "div",
+          { cls: "yd-item-actions" },
+          iconButton("pencil", "编辑这条注", { action: "edit-commentary", dataset: { commentaryId: commentary.id } }),
+          iconButton("trash-2", "删除这条注", {
+            action: "delete-commentary",
+            dataset: { commentaryId: commentary.id },
+            cls: "is-danger"
+          })
+        )
+      );
+      const body = h("div", { cls: "yd-commentary-text" });
+      appendHighlighted(body, commentary.content, terms);
+      section.appendChild(h("div", { cls: "yd-commentary", dataset: { commentaryId: commentary.id } }, head, body));
+    }
+    return section;
+  }
+  buildNoteSection(notes, terms) {
+    const section = h("section", { cls: "yd-annotations yd-own-notes", attrs: { "aria-label": "按" } });
+    section.appendChild(
+      h(
+        "div",
+        { cls: "yd-section-head" },
+        h("span", { cls: "yd-section-label is-yan", text: "按" }),
+        h("span", { cls: "yd-section-count", text: `${notes.length} 条` })
+      )
+    );
+    for (const note of notes) {
+      const dateValue = h("span", { cls: "yd-note-date" });
+      appendHighlighted(dateValue, note.date, terms);
+      const meta = h(
+        "div",
+        { cls: "yd-note-meta" },
+        h("span", { cls: "yd-note-chip" }, h("span", { cls: "yd-chip-label", text: "日期" }), dateValue)
+      );
+      if (note.theme) {
+        const themeValue = h("span", { cls: "yd-note-theme" });
+        appendHighlighted(themeValue, note.theme, terms);
+        meta.appendChild(
+          h("span", { cls: "yd-note-chip is-theme" }, h("span", { cls: "yd-chip-label", text: "主题" }), themeValue)
+        );
+      } else {
+        meta.appendChild(
+          h("span", { cls: "yd-note-chip is-theme" }, h("span", { cls: "yd-chip-label", text: "主题" }), h("span", { cls: "yd-missing", text: "未填" }))
+        );
+      }
+      const head = h(
+        "div",
+        { cls: "yd-note-head" },
+        meta,
+        h(
+          "div",
+          { cls: "yd-item-actions" },
+          iconButton("pencil", "编辑这条按", { action: "edit-note", dataset: { noteId: note.id } }),
+          iconButton("trash-2", "删除这条按", {
+            action: "delete-note",
+            dataset: { noteId: note.id },
+            cls: "is-danger"
+          })
+        )
+      );
+      const body = h("div", { cls: "yd-note-text" });
+      appendHighlighted(body, note.content, terms);
+      section.appendChild(h("div", { cls: "yd-note", dataset: { noteId: note.id } }, head, body));
+    }
+    return section;
+  }
+  renderEmptyOnboarding() {
+    const actions = h(
+      "div",
+      { cls: "yd-empty-actions" },
+      actionButton({ iconName: "upload", label: "批量导入原典", action: "open-import", cls: "yd-btn-primary" }),
+      actionButton({ iconName: "plus", label: "添加第一句", action: "open-add-passage", cls: "yd-btn-secondary" })
+    );
+    this.resultsEl.appendChild(
+      h(
+        "div",
+        { cls: "yd-empty" },
+        icon("library-big", "yd-empty-icon"),
+        h("h2", { cls: "yd-empty-title", text: "从第一条原典开始" }),
+        h("p", {
+          cls: "yd-empty-text",
+          text: "添加一句原典，或把一篇原文整篇粘贴进来。工作台会自动编句号，之后可以逐句补充不同版本、他人的注，以及自己的按。"
+        }),
+        actions
+      )
+    );
+  }
+  renderEmptyResults(result) {
+    const query = this.state.query.trim();
+    let title = "没有符合条件的句目";
+    let message = "当前筛选条件下没有内容，可以放宽原典、篇目、版本或主题条件。";
+    if (result.hasQuery) {
+      title = `没有找到“${query}”`;
+      if (this.state.scope !== "all") {
+        message = `在检索范围「${SCOPE_LABELS[this.state.scope]}」内没有命中。`;
+        const alternatives = SCOPES.filter((scope) => scope !== this.state.scope && result.scopeCounts[scope] > 0);
+        if (alternatives.length > 0) {
+          message += `其他范围仍有命中（按句计）：${alternatives.map((scope) => `${SCOPE_LABELS[scope]} ${result.scopeCounts[scope]} 句`).join("、")}。可以切换上方检索范围。`;
+        } else {
+          message += "其他范围也没有命中，可以换一个关键词。";
+        }
+      } else {
+        message = "原典、注、按里都没有命中。可以换一个关键词或减少关键词，也可以清除筛选查看全部。";
+      }
+    }
+    this.resultsEl.appendChild(
+      h(
+        "div",
+        { cls: "yd-empty" },
+        icon("search", "yd-empty-icon"),
+        h("h2", { cls: "yd-empty-title", text: title }),
+        h("p", { cls: "yd-empty-text", text: message }),
+        h(
+          "div",
+          { cls: "yd-empty-actions" },
+          actionButton({ iconName: "rotate-ccw", label: "清除检索与筛选", action: "clear-filters", cls: "yd-btn-secondary" })
+        )
+      )
+    );
+  }
+  /* ---------------------------- 定位与外部保存后的处理 ---------------------------- */
+  resetToWork(work) {
+    this.state = { ...defaultState(), work: work || "all" };
+    if (this.searchInput) this.searchInput.value = "";
+    this.renderAll();
+  }
+  scheduleFocus(passageId) {
+    if (!passageId) return;
+    window.setTimeout(() => this.focusPassage(passageId), 80);
+  }
+  focusPassage(passageId) {
+    if (!this.root || !passageId) return;
+    const cards = [...this.resultsEl.querySelectorAll("[data-passage-id]")];
+    const card = cards.find((el) => el.dataset.passageId === passageId);
+    if (!card) return;
+    card.classList.add("is-just-added");
+    card.scrollIntoView({ block: "center", behavior: "smooth" });
+    window.setTimeout(() => card.classList.remove("is-just-added"), 2200);
+  }
+  afterSaved(payload) {
+    if (!payload) return;
+    if (payload.type === "database") {
+      this.resetToWork("all");
+      this.scheduleFocus(payload.summary?.firstAddedPassageId);
+      return;
+    }
+    if (payload.type === "passage" || payload.type === "import") {
+      this.resetToWork(payload.work);
+      this.scheduleFocus(payload.passageId || payload.firstPassageId);
+      return;
+    }
+    let changed = false;
+    if (payload.type === "reading" && this.state.edition !== "all") {
+      this.state.edition = "all";
+      changed = true;
+    }
+    if (payload.type === "note" && this.state.theme !== "all" && payload.theme !== this.state.theme) {
+      this.state.theme = "all";
+      changed = true;
+    }
+    if (payload.type === "meta" && this.state.chapter !== "all") {
+      this.state.chapter = "all";
+      changed = true;
+    }
+    if (changed) this.renderAll();
+    this.scheduleFocus(payload.passageId);
+  }
+  /* ---------------------------- 弹窗入口 ---------------------------- */
+  defaultThemeHint() {
+    return this.state.theme !== "all" ? this.state.theme : "";
+  }
+  openAddPassage() {
+    new AddPassageModal(this.app, this.plugin, {
+      initialWork: this.state.work !== "all" ? this.state.work : "",
+      initialChapter: this.state.chapter !== "all" ? this.state.chapter : "",
+      initialEditionId: this.state.edition !== "all" ? this.state.edition : "",
+      onSaved: (payload) => this.afterSaved(payload)
+    }).open();
+  }
+  openImport() {
+    new BatchImportModal(this.app, this.plugin, {
+      initialWork: this.state.work !== "all" ? this.state.work : "",
+      initialChapter: this.state.chapter !== "all" ? this.state.chapter : "",
+      initialEditionId: this.state.edition !== "all" ? this.state.edition : "",
+      onSaved: (payload) => this.afterSaved(payload)
+    }).open();
+  }
+  openExportDatabase() {
+    if (this.data.passages.length === 0) {
+      new import_obsidian4.Notice("当前工作台还没有可导出的内容");
+      return;
+    }
+    new ExportDatabaseModal(this.app, this.plugin, {
+      initialWork: this.state.work !== "all" ? this.state.work : "",
+      initialChapter: this.state.chapter !== "all" ? this.state.chapter : ""
+    }).open();
+  }
+  openImportDatabase() {
+    new ImportDatabaseModal(this.app, this.plugin, {
+      onSaved: (payload) => this.afterSaved(payload)
+    }).open();
+  }
+  openAddCommentary(passageId = "") {
+    if (this.data.passages.length === 0) {
+      new import_obsidian4.Notice("还没有原典，请先添加原句或批量导入");
+      return;
+    }
+    new AddCommentaryModal(this.app, this.plugin, {
+      passageId: passageId || "",
+      workHint: this.state.work,
+      onSaved: (payload) => this.afterSaved(payload)
+    }).open();
+  }
+  openAddNote(passageId = "") {
+    if (this.data.passages.length === 0) {
+      new import_obsidian4.Notice("还没有原典，请先添加原句或批量导入");
+      return;
+    }
+    new AddNoteModal(this.app, this.plugin, {
+      passageId: passageId || "",
+      workHint: this.state.work,
+      themeHint: this.defaultThemeHint(),
+      onSaved: (payload) => this.afterSaved(payload)
+    }).open();
+  }
+  openAddReading(passageId) {
+    if (!getPassage(this.data, passageId)) return;
+    new AddReadingModal(this.app, this.plugin, {
+      passageId,
+      onSaved: (payload) => this.afterSaved(payload)
+    }).open();
+  }
+  openEditReading(passageId, readingId) {
+    new EditReadingModal(this.app, this.plugin, {
+      passageId,
+      readingId,
+      onSaved: (payload) => this.afterSaved(payload)
+    }).open();
+  }
+  openEditPassageMeta(passageId) {
+    new EditPassageMetaModal(this.app, this.plugin, {
+      passageId,
+      onSaved: (payload) => this.afterSaved(payload)
+    }).open();
+  }
+  openEditCommentary(commentaryId) {
+    new EditCommentaryModal(this.app, this.plugin, {
+      commentaryId,
+      onSaved: (payload) => this.afterSaved(payload)
+    }).open();
+  }
+  openEditNote(noteId) {
+    new EditNoteModal(this.app, this.plugin, {
+      noteId,
+      onSaved: (payload) => this.afterSaved(payload)
+    }).open();
+  }
+  /* ---------------------------- 删除确认 ---------------------------- */
+  async confirmDeleteReading(passageId, readingId) {
+    const passage = getPassage(this.data, passageId);
+    const reading = passage?.readings.find((item) => item.id === readingId);
+    if (!passage || !reading) return;
+    if (passage.readings.length <= 1) {
+      new import_obsidian4.Notice("每一句至少保留一个原典版本；如需整体移除，请点句卡右上角的“删除整句”");
+      return;
+    }
+    const edition = getEdition(this.data, reading.editionId);
+    const ok = await confirmAction(this.app, {
+      title: "删除这一版本的原文？",
+      message: `将删除《${passage.work}》· ${passage.chapter} · 第 ${passage.sentenceNo} 句的“${edition?.name || "未知版本"}”原文。该句的其他版本、注、按不受影响。`,
+      detail: excerpt(reading.text, 80),
+      confirmLabel: "删除版本"
+    });
+    if (!ok) return;
+    try {
+      await this.plugin.commit((data) => deleteReading(data, { passageId, readingId }));
+      new import_obsidian4.Notice("已删除该版本原文");
+    } catch (error) {
+      new import_obsidian4.Notice(error?.message || String(error));
+    }
+  }
+  async confirmDeletePassage(passageId) {
+    const passage = getPassage(this.data, passageId);
+    if (!passage) return;
+    const commentaryCount = this.data.commentaries.filter((item) => item.passageId === passageId).length;
+    const noteCount = this.data.notes.filter((item) => item.passageId === passageId).length;
+    const related = [];
+    if (commentaryCount) related.push(`${commentaryCount} 条注`);
+    if (noteCount) related.push(`${noteCount} 条按`);
+    const ok = await confirmAction(this.app, {
+      title: "删除整句？",
+      message: `将删除《${passage.work}》· ${passage.chapter} · 第 ${passage.sentenceNo} 句的全部 ${passage.readings.length} 个版本${related.length ? `，以及其下 ${related.join("、")}` : ""}。`,
+      detail: excerpt(passage.readings[0]?.text || "", 80),
+      confirmLabel: "删除整句"
+    });
+    if (!ok) return;
+    try {
+      const result = await this.plugin.commit((data) => deletePassage(data, { passageId }));
+      new import_obsidian4.Notice(`已删除第 ${result.removed.sentenceNo} 句${related.length ? `及 ${related.join("、")}` : ""}`);
+    } catch (error) {
+      new import_obsidian4.Notice(error?.message || String(error));
+    }
+  }
+  async confirmDeleteCommentary(commentaryId) {
+    const commentary = this.data.commentaries.find((item) => item.id === commentaryId);
+    if (!commentary) return;
+    const ok = await confirmAction(this.app, {
+      title: "删除这条注？",
+      message: `将删除 ${commentary.author} 的注及出处信息（书名、页码）。`,
+      detail: excerpt(commentary.content, 90),
+      confirmLabel: "删除注"
+    });
+    if (!ok) return;
+    try {
+      await this.plugin.commit((data) => deleteCommentary(data, { id: commentaryId }));
+      new import_obsidian4.Notice("已删除该条注");
+    } catch (error) {
+      new import_obsidian4.Notice(error?.message || String(error));
+    }
+  }
+  async confirmDeleteNote(noteId) {
+    const note = this.data.notes.find((item) => item.id === noteId);
+    if (!note) return;
+    const ok = await confirmAction(this.app, {
+      title: "删除这条按？",
+      message: `将删除 ${note.date}${note.theme ? ` · ${note.theme}` : ""} 的这条按。`,
+      detail: excerpt(note.content, 90),
+      confirmLabel: "删除按"
+    });
+    if (!ok) return;
+    try {
+      await this.plugin.commit((data) => deleteNote(data, { id: noteId }));
+      new import_obsidian4.Notice("已删除该条按");
+    } catch (error) {
+      new import_obsidian4.Notice(error?.message || String(error));
+    }
+  }
+  /* ---------------------------- 事件分发 ---------------------------- */
+  handleClick(event) {
+    const target = event.target instanceof Element ? event.target.closest("[data-action]") : null;
+    if (!target || !this.root || !this.root.contains(target)) return;
+    if (target.disabled) return;
+    const { action, ...dataset } = target.dataset;
+    switch (action) {
+      case "open-add-passage":
+        this.openAddPassage();
+        break;
+      case "open-import":
+        this.openImport();
+        break;
+      case "open-add-commentary":
+        this.openAddCommentary();
+        break;
+      case "open-add-note":
+        this.openAddNote();
+        break;
+      case "open-export-db":
+        this.openExportDatabase();
+        break;
+      case "open-import-db":
+        this.openImportDatabase();
+        break;
+      case "set-scope":
+        this.setScope(dataset.scope);
+        break;
+      case "clear-query":
+        this.clearQuery();
+        break;
+      case "clear-filters":
+        this.clearAll();
+        break;
+      case "add-reading":
+        this.openAddReading(dataset.passageId);
+        break;
+      case "edit-reading":
+        this.openEditReading(dataset.passageId, dataset.readingId);
+        break;
+      case "delete-reading":
+        this.confirmDeleteReading(dataset.passageId, dataset.readingId);
+        break;
+      case "edit-passage-meta":
+        this.openEditPassageMeta(dataset.passageId);
+        break;
+      case "delete-passage":
+        this.confirmDeletePassage(dataset.passageId);
+        break;
+      case "add-commentary":
+        this.openAddCommentary(dataset.passageId);
+        break;
+      case "edit-commentary":
+        this.openEditCommentary(dataset.commentaryId);
+        break;
+      case "delete-commentary":
+        this.confirmDeleteCommentary(dataset.commentaryId);
+        break;
+      case "add-note":
+        this.openAddNote(dataset.passageId);
+        break;
+      case "edit-note":
+        this.openEditNote(dataset.noteId);
+        break;
+      case "delete-note":
+        this.confirmDeleteNote(dataset.noteId);
+        break;
+      default:
+        break;
+    }
+  }
+};
+
+// src/main.js
+var YuandianWorkbenchPlugin = class extends import_obsidian5.Plugin {
+  async onload() {
+    const raw = await this.loadData();
+    this.data = normalizeData(raw || createEmptyData());
+    if (!raw) await this.saveData(this.data);
+    this.registerView(VIEW_TYPE, (leaf) => new WorkbenchView(leaf, this));
+    this.addRibbonIcon("library-big", "打开原典注疏工作台", () => {
+      this.activateView();
+    });
+    this.addCommand({
+      id: "open-workbench",
+      name: "打开原典注疏工作台",
+      callback: () => this.activateView()
+    });
+    this.addCommand({
+      id: "add-passage",
+      name: "添加原典句",
+      callback: () => this.runAction((view) => view.openAddPassage())
+    });
+    this.addCommand({
+      id: "batch-import",
+      name: "批量导入原典",
+      callback: () => this.runAction((view) => view.openImport())
+    });
+    this.addCommand({
+      id: "add-commentary",
+      name: "添加注",
+      callback: () => this.runAction((view) => view.openAddCommentary())
+    });
+    this.addCommand({
+      id: "add-note",
+      name: "添加自己的按",
+      callback: () => this.runAction((view) => view.openAddNote())
+    });
+    this.addCommand({
+      id: "export-database",
+      name: "导出数据库",
+      callback: () => this.runAction((view) => view.openExportDatabase())
+    });
+    this.addCommand({
+      id: "import-database",
+      name: "导入数据库",
+      callback: () => this.runAction((view) => view.openImportDatabase())
+    });
+    this.app.workspace.onLayoutReady(async () => {
+      const existing = this.getView();
+      if (existing) {
+        existing.syncAndRender();
+        return;
+      }
+      if (this.data.settings.autoOpen !== false) {
+        this.data.settings.autoOpen = false;
+        try {
+          await this.saveData(this.data);
+        } catch (error) {
+          console.error("[原典注疏] 保存 autoOpen 设置失败", error);
+        }
+        await this.activateView();
+      }
+    });
+  }
+  onunload() {
+  }
+  getView() {
+    const leaf = this.app.workspace.getLeavesOfType(VIEW_TYPE)[0];
+    if (!leaf) return null;
+    const view = leaf.view;
+    return view && typeof view.syncAndRender === "function" ? view : null;
+  }
+  async activateView() {
+    let leaf = this.app.workspace.getLeavesOfType(VIEW_TYPE)[0];
+    if (!leaf) {
+      leaf = this.app.workspace.getLeaf("tab");
+      await leaf.setViewState({ type: VIEW_TYPE, active: true });
+    }
+    await this.app.workspace.revealLeaf(leaf);
+    const view = leaf.view;
+    if (view && typeof view.syncAndRender === "function") view.syncAndRender();
+    return leaf;
+  }
+  async runAction(fn) {
+    let view = this.getView();
+    if (!view) {
+      await this.activateView();
+      view = this.getView();
+    }
+    if (view) await fn(view);
+  }
+  /**
+   * 把导出文件写进当前仓库的“原典注疏导出”目录，返回创建的 TFile。
+   * 用 vault.create 而不是 adapter.write，Obsidian 文件列表和链接索引会立即看到新文件。
+   */
+  async writeDatabaseExport(payload, now = /* @__PURE__ */ new Date()) {
+    const vault = this.app.vault;
+    const existingFolder = vault.getAbstractFileByPath(EXPORT_FOLDER);
+    if (!existingFolder) {
+      try {
+        await vault.createFolder(EXPORT_FOLDER);
+      } catch (error) {
+        if (!vault.getAbstractFileByPath(EXPORT_FOLDER)) throw error;
+      }
+    }
+    const base = exportFileBaseName(payload, now);
+    let filePath = `${EXPORT_FOLDER}/${base}.json`;
+    let suffix = 2;
+    while (await vault.adapter.exists(filePath)) {
+      filePath = `${EXPORT_FOLDER}/${base}-${suffix}.json`;
+      suffix += 1;
+    }
+    return await vault.create(filePath, `${JSON.stringify(payload, null, 2)}
+`);
+  }
+  /**
+   * 所有写操作都经这里：先快照，再改内存，再保存到 data.json；失败时回滚内存并通知所有打开的视图。
+   * 弹窗的 trySubmit 会接住抛出的错误，显示在表单内。
+   */
+  async commit(mutator) {
+    const snapshot = JSON.parse(JSON.stringify(this.data));
+    try {
+      const result = mutator(this.data);
+      await this.saveData(this.data);
+      this.refreshViews();
+      return result;
+    } catch (error) {
+      this.data = normalizeData(snapshot);
+      this.refreshViews();
+      throw error;
+    }
+  }
+  refreshViews() {
+    for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) {
+      const view = leaf.view;
+      if (view && typeof view.syncAndRender === "function") view.syncAndRender();
+    }
+  }
+};

@@ -1,0 +1,15 @@
+{
+  "name": "classics-workbench",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Classics Workbench — an Obsidian plugin for reading and annotating classical Chinese texts.",
+  "license": "MIT",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  }
+}
