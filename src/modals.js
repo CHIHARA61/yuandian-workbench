@@ -17,10 +17,7 @@ import {
   todayISO,
   trimStr,
   uid,
-  updateCommentary,
-  updateNote,
   updatePassageMeta,
-  updateReading,
 } from './model.js';
 import { excerpt, h, passageRef, clear } from './ui.js';
 
@@ -499,48 +496,6 @@ export class AddReadingModal extends FormModal {
   }
 }
 
-export class EditReadingModal extends FormModal {
-  constructor(app, plugin, options = {}) {
-    super(app, plugin, { ...options, title: '编辑原文' });
-    this.passageId = options.passageId;
-    this.readingId = options.readingId;
-    this.submitLabel = '保存修改';
-  }
-
-  buildForm(form) {
-    const data = this.plugin.data;
-    const passage = getPassage(data, this.passageId);
-    const reading = passage?.readings.find((item) => item.id === this.readingId);
-    if (!passage || !reading) throw new Error('找不到要编辑的版本原文');
-    this.passage = passage;
-    const edition = data.editions.find((item) => item.id === reading.editionId);
-    form.appendChild(contextBox(
-      `《${passage.work}》· ${passage.chapter} · 第 ${passage.sentenceNo} 句`,
-      `版本：${edition?.name || '未知版本'}${edition?.citation ? ` · ${edition.citation}` : ''}`,
-    ));
-    this.textInput = makeTextarea(reading.text, { rows: 6, ariaLabel: '原典原文' });
-    form.appendChild(this.field('原文', this.textInput, { required: true }));
-  }
-
-  afterBuild() {
-    this.textInput.focus();
-  }
-
-  handleSubmit() {
-    this.trySubmit(async () => {
-      const text = trimStr(this.textInput.value);
-      await this.plugin.commit((data) => updateReading(data, {
-        passageId: this.passageId,
-        readingId: this.readingId,
-        text,
-      }));
-      new Notice('原文已更新');
-      this.close();
-      if (this.onSaved) this.onSaved({ type: 'reading', passageId: this.passageId });
-    });
-  }
-}
-
 export class EditPassageMetaModal extends FormModal {
   constructor(app, plugin, options = {}) {
     super(app, plugin, { ...options, title: '编辑篇目与句号' });
@@ -947,71 +902,6 @@ export class AddCommentaryModal extends FormModal {
   }
 }
 
-export class EditCommentaryModal extends FormModal {
-  constructor(app, plugin, options = {}) {
-    super(app, plugin, { ...options, title: '编辑注' });
-    this.commentaryId = options.commentaryId;
-    this.submitLabel = '保存修改';
-  }
-
-  buildForm(form) {
-    const data = this.plugin.data;
-    const commentary = data.commentaries.find((item) => item.id === this.commentaryId);
-    if (!commentary) throw new Error('找不到要编辑的注');
-    this.commentary = commentary;
-    const passage = getPassage(data, commentary.passageId);
-    if (passage) {
-      form.appendChild(contextBox(passageRef(passage), passage.readings[0]?.text || ''));
-    }
-    this.authorInput = makeInput(commentary.author, { ariaLabel: '注者人名' });
-    this.bookInput = makeInput(commentary.book, { ariaLabel: '书名' });
-    this.publisherInput = makeInput(commentary.publisher || '', { ariaLabel: '出版社' });
-    this.yearInput = makeInput(commentary.year || '', { ariaLabel: '出版时间（年）' });
-    this.pageInput = makeInput(commentary.page, { ariaLabel: '页码' });
-    this.contentInput = makeTextarea(commentary.content, { rows: 6, ariaLabel: '注文' });
-    form.appendChild(
-      h(
-        'div',
-        { cls: 'yd-field-row is-three' },
-        this.field('注者（人名）', this.authorInput, { required: true }),
-        this.field('书名', this.bookInput),
-        this.field('出版社', this.publisherInput),
-      ),
-    );
-    form.appendChild(
-      h(
-        'div',
-        { cls: 'yd-field-row' },
-        this.field('出版时间（年）', this.yearInput, { hint: '只填年份即可，如 2011' }),
-        this.field('页码', this.pageInput),
-      ),
-    );
-    form.appendChild(h('div', { cls: 'yd-help', text: '书名、出版社、出版时间、页码缺失时会标为“待补”。' }));
-    form.appendChild(this.field('注文', this.contentInput, { required: true }));
-  }
-
-  afterBuild() {
-    this.contentInput.focus();
-  }
-
-  handleSubmit() {
-    this.trySubmit(async () => {
-      const commentary = await this.plugin.commit((data) => updateCommentary(data, {
-        id: this.commentaryId,
-        author: trimStr(this.authorInput.value),
-        book: trimStr(this.bookInput.value),
-        publisher: trimStr(this.publisherInput.value),
-        year: trimStr(this.yearInput.value),
-        page: trimStr(this.pageInput.value),
-        content: trimStr(this.contentInput.value),
-      }));
-      new Notice('注已更新');
-      this.close();
-      if (this.onSaved) this.onSaved({ type: 'commentary', passageId: commentary.passageId, commentaryId: commentary.id });
-    });
-  }
-}
-
 /* ------------------------------------------------------------------ */
 /* 按                                                                  */
 /* ------------------------------------------------------------------ */
@@ -1074,57 +964,6 @@ export class AddNoteModal extends FormModal {
       new Notice('按已保存');
       this.close();
       if (this.onSaved) this.onSaved({ type: 'note', passageId, noteId: note.id, theme: note.theme });
-    });
-  }
-}
-
-export class EditNoteModal extends FormModal {
-  constructor(app, plugin, options = {}) {
-    super(app, plugin, { ...options, title: '编辑按' });
-    this.noteId = options.noteId;
-    this.submitLabel = '保存修改';
-  }
-
-  buildForm(form) {
-    const data = this.plugin.data;
-    const note = data.notes.find((item) => item.id === this.noteId);
-    if (!note) throw new Error('找不到要编辑的按');
-    this.note = note;
-    const passage = getPassage(data, note.passageId);
-    if (passage) {
-      form.appendChild(contextBox(passageRef(passage), passage.readings[0]?.text || ''));
-    }
-    const listThemeId = `yd-themes-${uid('l')}`;
-    this.contentInput = makeTextarea(note.content, { rows: 7, ariaLabel: '按文' });
-    this.dateInput = makeInput(note.date, { type: 'date', ariaLabel: '日期' });
-    this.themeInput = makeInput(note.theme, { placeholder: '如：性自命出、心性论', list: listThemeId, ariaLabel: '项目主题' });
-    form.appendChild(makeDatalist(listThemeId, getThemes(data)));
-    form.appendChild(this.field('按文', this.contentInput, { required: true }));
-    form.appendChild(
-      h(
-        'div',
-        { cls: 'yd-field-row' },
-        this.field('日期', this.dateInput, { required: true }),
-        this.field('项目主题', this.themeInput),
-      ),
-    );
-  }
-
-  afterBuild() {
-    this.contentInput.focus();
-  }
-
-  handleSubmit() {
-    this.trySubmit(async () => {
-      const note = await this.plugin.commit((data) => updateNote(data, {
-        id: this.noteId,
-        content: trimStr(this.contentInput.value),
-        date: trimStr(this.dateInput.value),
-        theme: trimStr(this.themeInput.value),
-      }));
-      new Notice('按已更新');
-      this.close();
-      if (this.onSaved) this.onSaved({ type: 'note', passageId: note.passageId, noteId: note.id, theme: note.theme });
     });
   }
 }

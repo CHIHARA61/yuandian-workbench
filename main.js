@@ -24,6 +24,247 @@ __export(main_exports, {
 module.exports = __toCommonJS(main_exports);
 var import_obsidian5 = require("obsidian");
 
+// src/marks.js
+var MARK_STYLES = ["underline", "wavy", "emphasis", "box", "bold", "italic", "highlight-yellow", "highlight-green"];
+var MARK_GROUPS = {
+  underline: "line",
+  wavy: "line",
+  emphasis: "line",
+  box: "box",
+  bold: "bold",
+  italic: "italic",
+  "highlight-yellow": "highlight",
+  "highlight-green": "highlight"
+};
+var MARK_LABELS = {
+  underline: "下划线",
+  wavy: "波浪线",
+  emphasis: "底部圈点",
+  box: "方框",
+  bold: "加粗",
+  italic: "斜体",
+  "highlight-yellow": "黄色高亮",
+  "highlight-green": "绿色高亮"
+};
+var MARK_STACK_ORDER = ["box", "highlight-yellow", "highlight-green", "bold", "italic", "underline", "wavy", "emphasis"];
+var STACK_RANK = Object.fromEntries(MARK_STACK_ORDER.map((style, index) => [style, index]));
+function styleRank(style) {
+  return STACK_RANK[style] ?? MARK_STACK_ORDER.length;
+}
+function isHighSurrogate(code) {
+  return code >= 55296 && code <= 56319;
+}
+function isLowSurrogate(code) {
+  return code >= 56320 && code <= 57343;
+}
+function alignStart(value, index) {
+  if (index > 0 && index < value.length && isLowSurrogate(value.charCodeAt(index)) && isHighSurrogate(value.charCodeAt(index - 1))) {
+    return index - 1;
+  }
+  return index;
+}
+function alignEnd(value, index) {
+  if (index > 0 && index < value.length && isLowSurrogate(value.charCodeAt(index)) && isHighSurrogate(value.charCodeAt(index - 1))) {
+    return index + 1;
+  }
+  return index;
+}
+function clampOffset(raw, length) {
+  const number = Number(raw);
+  if (!Number.isFinite(number)) return null;
+  return Math.min(length, Math.max(0, Math.floor(number)));
+}
+function cloneMarks(marks) {
+  return (Array.isArray(marks) ? marks : []).filter((mark) => mark && typeof mark === "object").map((mark) => ({ start: mark.start, end: mark.end, style: mark.style }));
+}
+function normalizeMarks(rawMarks, rawText) {
+  const value = String(rawText ?? "");
+  const length = value.length;
+  if (!Array.isArray(rawMarks) || length === 0) return [];
+  const candidates = [];
+  rawMarks.forEach((entry, index) => {
+    if (!entry || typeof entry !== "object") return;
+    const style = entry.style;
+    if (!MARK_STYLES.includes(style)) return;
+    let start = clampOffset(entry.start, length);
+    let end = clampOffset(entry.end, length);
+    if (start === null || end === null) return;
+    start = alignStart(value, start);
+    end = alignEnd(value, end);
+    if (start >= end) return;
+    candidates.push({ start, end, style, index });
+  });
+  if (candidates.length === 0) return [];
+  candidates.sort((a, b) => a.start - b.start || b.end - a.end || a.index - b.index);
+  const acceptedByGroup = /* @__PURE__ */ new Map();
+  const pieces = [];
+  for (const mark of candidates) {
+    const group = MARK_GROUPS[mark.style];
+    const taken = acceptedByGroup.get(group) || [];
+    let segments = [{ start: mark.start, end: mark.end }];
+    for (const used of taken) {
+      const remaining = [];
+      for (const segment of segments) {
+        if (used.end <= segment.start || used.start >= segment.end) {
+          remaining.push(segment);
+          continue;
+        }
+        if (segment.start < used.start) remaining.push({ start: segment.start, end: used.start });
+        if (used.end < segment.end) remaining.push({ start: used.end, end: segment.end });
+      }
+      segments = remaining;
+      if (segments.length === 0) break;
+    }
+    for (const segment of segments) {
+      if (segment.start >= segment.end) continue;
+      pieces.push({ start: segment.start, end: segment.end, style: mark.style });
+      taken.push({ start: segment.start, end: segment.end });
+    }
+    acceptedByGroup.set(group, taken);
+  }
+  if (pieces.length === 0) return [];
+  pieces.sort((a, b) => a.start - b.start || styleRank(a.style) - styleRank(b.style) || a.end - b.end);
+  const merged = [];
+  const lastByStyle = /* @__PURE__ */ new Map();
+  for (const piece of pieces) {
+    const previous = lastByStyle.get(piece.style);
+    if (previous && piece.start <= previous.end) {
+      if (piece.end > previous.end) previous.end = piece.end;
+      continue;
+    }
+    const copy = { start: piece.start, end: piece.end, style: piece.style };
+    merged.push(copy);
+    lastByStyle.set(piece.style, copy);
+  }
+  merged.sort((a, b) => a.start - b.start || styleRank(a.style) - styleRank(b.style) || a.end - b.end);
+  return merged;
+}
+function subtractRange(marks, start, end, filter) {
+  const next = [];
+  for (const mark of marks) {
+    if (!filter(mark) || mark.end <= start || mark.start >= end) {
+      next.push({ start: mark.start, end: mark.end, style: mark.style });
+      continue;
+    }
+    if (mark.start < start) next.push({ start: mark.start, end: start, style: mark.style });
+    if (mark.end > end) next.push({ start: end, end: mark.end, style: mark.style });
+  }
+  return next;
+}
+function coversSelection(marks, style, start, end) {
+  let cursor = start;
+  for (const mark of marks) {
+    if (mark.style !== style) continue;
+    if (mark.end <= cursor) continue;
+    if (mark.start > cursor) return false;
+    cursor = Math.max(cursor, mark.end);
+    if (cursor >= end) return true;
+  }
+  return cursor >= end;
+}
+function selectionStyleState(rawMarks, start, end, rawText) {
+  const state = Object.fromEntries(MARK_STYLES.map((style) => [style, false]));
+  const value = String(rawText ?? "");
+  const marks = normalizeMarks(rawMarks, value);
+  const length = value.length || Math.max(0, ...marks.map((mark) => mark.end), 0);
+  let from = clampOffset(start, length);
+  let to = clampOffset(end, length);
+  if (from === null || to === null) return state;
+  if (value.length > 0) {
+    from = alignStart(value, from);
+    to = alignEnd(value, to);
+  }
+  if (from >= to) return state;
+  for (const style of MARK_STYLES) {
+    state[style] = coversSelection(marks, style, from, to);
+  }
+  return state;
+}
+function toggleMarkStyle(rawMarks, start, end, style, rawText) {
+  const value = String(rawText ?? "");
+  const marks = normalizeMarks(rawMarks, value);
+  if (!MARK_STYLES.includes(style)) return marks;
+  const length = value.length;
+  let from = clampOffset(start, length);
+  let to = clampOffset(end, length);
+  if (from === null || to === null) return marks;
+  from = alignStart(value, from);
+  to = alignEnd(value, to);
+  if (from >= to) return marks;
+  const group = MARK_GROUPS[style];
+  if (coversSelection(marks, style, from, to)) {
+    return normalizeMarks(subtractRange(marks, from, to, (mark) => mark.style === style), value);
+  }
+  const next = subtractRange(marks, from, to, (mark) => MARK_GROUPS[mark.style] === group);
+  next.push({ start: from, end: to, style });
+  return normalizeMarks(next, value);
+}
+function adjustMarksForEdit(rawMarks, rawOldText, rawNewText) {
+  const oldText = String(rawOldText ?? "");
+  const newText = String(rawNewText ?? "");
+  const marks = normalizeMarks(rawMarks, oldText);
+  if (oldText === newText) return marks;
+  let prefix = 0;
+  const maxPrefix = Math.min(oldText.length, newText.length);
+  while (prefix < maxPrefix && oldText.charCodeAt(prefix) === newText.charCodeAt(prefix)) prefix += 1;
+  while (prefix > 0 && prefix < oldText.length && prefix < newText.length && isLowSurrogate(oldText.charCodeAt(prefix)) && isHighSurrogate(oldText.charCodeAt(prefix - 1)) && isLowSurrogate(newText.charCodeAt(prefix)) && isHighSurrogate(newText.charCodeAt(prefix - 1))) {
+    prefix -= 1;
+  }
+  let oldEnd = oldText.length;
+  let newEnd = newText.length;
+  while (oldEnd > prefix && newEnd > prefix && oldText.charCodeAt(oldEnd - 1) === newText.charCodeAt(newEnd - 1)) {
+    oldEnd -= 1;
+    newEnd -= 1;
+  }
+  while (oldEnd > prefix && oldEnd < oldText.length && isLowSurrogate(oldText.charCodeAt(oldEnd)) && isHighSurrogate(oldText.charCodeAt(oldEnd - 1)) && newEnd > prefix && newEnd < newText.length && isLowSurrogate(newText.charCodeAt(newEnd)) && isHighSurrogate(newText.charCodeAt(newEnd - 1))) {
+    oldEnd -= 1;
+    newEnd -= 1;
+  }
+  const inserted = newEnd - prefix;
+  const delta = newEnd - oldEnd;
+  const next = [];
+  for (const mark of marks) {
+    let start = mark.start;
+    let end = mark.end;
+    if (oldEnd === prefix) {
+      if (prefix < start) {
+        start += inserted;
+        end += inserted;
+      } else if (prefix <= end) {
+        end += inserted;
+      }
+    } else if (end <= prefix) {
+    } else if (start >= oldEnd) {
+      start += delta;
+      end += delta;
+    } else if (prefix <= start && end <= oldEnd) {
+      continue;
+    } else {
+      start = start < prefix ? start : prefix;
+      end = end > oldEnd ? end + delta : prefix + inserted;
+      if (end < start) end = start;
+    }
+    if (end > start) next.push({ start, end, style: mark.style });
+  }
+  return normalizeMarks(next, newText);
+}
+function trimFormattedText(rawText, rawMarks) {
+  const raw = String(rawText ?? "");
+  const trimmed = raw.trim();
+  if (trimmed === raw) return { text: trimmed, marks: normalizeMarks(rawMarks, raw) };
+  if (!trimmed) return { text: "", marks: [] };
+  const leading = raw.length - raw.trimStart().length;
+  const shifted = normalizeMarks(rawMarks, raw).map((mark) => ({
+    start: mark.start - leading,
+    end: mark.end - leading,
+    style: mark.style
+  }));
+  return { text: trimmed, marks: normalizeMarks(shifted, trimmed) };
+}
+function marksKey(rawMarks, rawText) {
+  return normalizeMarks(rawMarks, rawText).map((mark) => `${mark.start}-${mark.end}:${mark.style}`).join("|");
+}
+
 // src/model.js
 var SCHEMA_VERSION = 1;
 var VIEW_TYPE = "yuandian-workbench";
@@ -82,17 +323,22 @@ function normalizeData(raw) {
       work: trimStr(item.work),
       chapter: trimStr(item.chapter),
       sentenceNo: Math.max(1, Math.floor(Number(item.sentenceNo) || 1)),
-      readings: (Array.isArray(item.readings) ? item.readings : []).filter((reading) => reading && typeof reading === "object").map((reading) => ({
-        id: makeId("r", reading.id),
-        editionId: trimStr(reading.editionId),
-        text: text(reading.text)
-      })).filter((reading) => reading.editionId && reading.text.trim()),
+      readings: (Array.isArray(item.readings) ? item.readings : []).filter((reading) => reading && typeof reading === "object").map((reading) => {
+        const body = text(reading.text);
+        return {
+          id: makeId("r", reading.id),
+          editionId: trimStr(reading.editionId),
+          text: body,
+          marks: normalizeMarks(reading.marks, body)
+        };
+      }).filter((reading) => reading.editionId && reading.text.trim()),
       createdAt,
       updatedAt: trimStr(item.updatedAt) || createdAt
     };
   }).filter((item) => item.work && item.chapter && item.readings.length > 0);
   const commentaries = (Array.isArray(base.commentaries) ? base.commentaries : []).filter((item) => item && typeof item === "object").map((item) => {
     const createdAt = trimStr(item.createdAt) || fallbackNow;
+    const body = text(item.content);
     return {
       id: makeId("c", item.id),
       passageId: trimStr(item.passageId),
@@ -101,17 +347,20 @@ function normalizeData(raw) {
       publisher: trimStr(item.publisher),
       year: trimStr(item.year),
       page: trimStr(item.page),
-      content: text(item.content),
+      content: body,
+      marks: normalizeMarks(item.marks, body),
       createdAt,
       updatedAt: trimStr(item.updatedAt) || createdAt
     };
   }).filter((item) => item.passageId && item.content.trim());
   const notes = (Array.isArray(base.notes) ? base.notes : []).filter((item) => item && typeof item === "object").map((item) => {
     const createdAt = trimStr(item.createdAt) || fallbackNow;
+    const body = text(item.content);
     return {
       id: makeId("n", item.id),
       passageId: trimStr(item.passageId),
-      content: text(item.content),
+      content: body,
+      marks: normalizeMarks(item.marks, body),
       date: trimStr(item.date) || todayISO(),
       theme: trimStr(item.theme),
       createdAt,
@@ -316,7 +565,7 @@ function applyImportPlan(data, plan, { now = isoNow() } = {}) {
         work: plan.work,
         chapter: plan.chapter,
         sentenceNo: item.sentenceNo,
-        readings: [{ id: uid("r"), editionId: plan.editionId, text: item.text }],
+        readings: [{ id: uid("r"), editionId: plan.editionId, text: item.text, marks: [] }],
         createdAt: now,
         updatedAt: now
       };
@@ -330,7 +579,7 @@ function applyImportPlan(data, plan, { now = isoNow() } = {}) {
       throw new Error(`找不到第 ${item.sentenceNo} 句，导入已中止`);
     }
     if (item.action === "addReading") {
-      passage.readings.push({ id: uid("r"), editionId: plan.editionId, text: item.text });
+      passage.readings.push({ id: uid("r"), editionId: plan.editionId, text: item.text, marks: [] });
       passage.updatedAt = now;
       if (!touchedSet.has(passage.id)) {
         touchedPassageIds.push(passage.id);
@@ -340,6 +589,7 @@ function applyImportPlan(data, plan, { now = isoNow() } = {}) {
       const reading = passage.readings.find((entry) => entry.id === item.readingId) || passage.readings.find((entry) => entry.editionId === plan.editionId);
       if (!reading) throw new Error(`第 ${item.sentenceNo} 句缺少要覆盖的版本，导入已中止`);
       reading.text = item.text;
+      reading.marks = [];
       passage.updatedAt = now;
       if (!touchedSet.has(passage.id)) {
         touchedPassageIds.push(passage.id);
@@ -409,7 +659,7 @@ function addPassage(data, input = {}) {
     work,
     chapter,
     sentenceNo,
-    readings: [{ id: uid("r"), editionId: edition.id, text: body }],
+    readings: [{ id: uid("r"), editionId: edition.id, text: body, marks: [] }],
     createdAt: now,
     updatedAt: now
   };
@@ -425,19 +675,47 @@ function addReading(data, input = {}) {
   if (passage.readings.some((reading2) => reading2.editionId === edition.id)) {
     throw new Error(`第 ${passage.sentenceNo} 句已有“${edition.name}”这一版本，可直接编辑原文`);
   }
-  const reading = { id: uid("r"), editionId: edition.id, text: body };
+  const reading = { id: uid("r"), editionId: edition.id, text: body, marks: [] };
   passage.readings.push(reading);
   passage.updatedAt = isoNow();
   return { reading, edition };
 }
-function updateReading(data, { passageId, readingId, text: body } = {}) {
+function updateReading(data, { passageId, readingId, text: body, marks, editionName, editionCitation } = {}) {
   const passage = getPassage(data, passageId);
   if (!passage) throw new Error("找不到要修改的原句");
   const reading = passage.readings.find((item) => item.id === readingId);
   if (!reading) throw new Error("找不到要修改的版本原文");
-  const nextText = trimStr(body);
+  const rawBody = body === void 0 ? reading.text : text(body);
+  let nextText;
+  let nextMarks;
+  if (marks !== void 0) {
+    const formatted = trimFormattedText(rawBody, marks);
+    nextText = formatted.text;
+    nextMarks = formatted.marks;
+  } else {
+    nextText = trimStr(rawBody);
+    nextMarks = nextText === reading.text ? normalizeMarks(reading.marks, nextText) : [];
+  }
   if (!nextText) throw new Error("原文不能为空");
+  const edition = data.editions.find((item) => item.id === reading.editionId) || null;
+  let editionPatch = null;
+  if (editionName !== void 0 || editionCitation !== void 0) {
+    if (!edition) throw new Error("找不到这一句对应的版本，无法修改版本信息");
+    const nextName = editionName === void 0 ? edition.name : trimStr(editionName);
+    const nextCitation = editionCitation === void 0 ? edition.citation || "" : trimStr(editionCitation);
+    if (!nextName) throw new Error("请填写版本名称");
+    const clash = data.editions.some(
+      (item) => item.id !== edition.id && item.work === edition.work && item.name === nextName
+    );
+    if (clash) throw new Error(`《${edition.work}》已有名为“${nextName}”的版本，请换一个名称`);
+    editionPatch = { name: nextName, citation: nextCitation };
+  }
   reading.text = nextText;
+  reading.marks = nextMarks;
+  if (edition && editionPatch) {
+    edition.name = editionPatch.name;
+    edition.citation = editionPatch.citation;
+  }
   passage.updatedAt = isoNow();
   return { reading, edition: getEdition(data, reading.editionId) };
 }
@@ -506,6 +784,7 @@ function addCommentary(data, input = {}) {
     year: trimStr(input.year),
     page: trimStr(input.page),
     content: body,
+    marks: [],
     createdAt: now,
     updatedAt: now
   };
@@ -513,12 +792,22 @@ function addCommentary(data, input = {}) {
   passage.updatedAt = now;
   return commentary;
 }
-function updateCommentary(data, { id, author, book, publisher, year, page, content } = {}) {
+function updateCommentary(data, { id, author, book, publisher, year, page, content, marks } = {}) {
   const commentary = data.commentaries.find((item) => item.id === id);
   if (!commentary) throw new Error("找不到要修改的注");
   const nextAuthor = trimStr(author);
-  const nextContent = trimStr(content);
   if (!nextAuthor) throw new Error("请填写注者人名");
+  const rawContent = content === void 0 ? commentary.content : text(content);
+  let nextContent;
+  let nextMarks;
+  if (marks !== void 0) {
+    const formatted = trimFormattedText(rawContent, marks);
+    nextContent = formatted.text;
+    nextMarks = formatted.marks;
+  } else {
+    nextContent = trimStr(rawContent);
+    nextMarks = nextContent === commentary.content ? normalizeMarks(commentary.marks, nextContent) : [];
+  }
   if (!nextContent) throw new Error("请填写注文");
   commentary.author = nextAuthor;
   commentary.book = normalizeBookName(book);
@@ -526,6 +815,7 @@ function updateCommentary(data, { id, author, book, publisher, year, page, conte
   commentary.year = trimStr(year);
   commentary.page = trimStr(page);
   commentary.content = nextContent;
+  commentary.marks = nextMarks;
   commentary.updatedAt = isoNow();
   const passage = getPassage(data, commentary.passageId);
   if (passage) passage.updatedAt = commentary.updatedAt;
@@ -551,6 +841,7 @@ function addNote(data, input = {}) {
     id: uid("n"),
     passageId: passage.id,
     content: body,
+    marks: [],
     date,
     theme: trimStr(input.theme),
     createdAt: now,
@@ -560,14 +851,25 @@ function addNote(data, input = {}) {
   passage.updatedAt = now;
   return note;
 }
-function updateNote(data, { id, content, date, theme } = {}) {
+function updateNote(data, { id, content, marks, date, theme } = {}) {
   const note = data.notes.find((item) => item.id === id);
   if (!note) throw new Error("找不到要修改的按");
-  const body = trimStr(content);
-  if (!body) throw new Error("请填写按文");
   const nextDate = trimStr(date) || todayISO();
   if (!DATE_RE.test(nextDate)) throw new Error("日期格式应为 YYYY-MM-DD");
+  const rawContent = content === void 0 ? note.content : text(content);
+  let body;
+  let nextMarks;
+  if (marks !== void 0) {
+    const formatted = trimFormattedText(rawContent, marks);
+    body = formatted.text;
+    nextMarks = formatted.marks;
+  } else {
+    body = trimStr(rawContent);
+    nextMarks = body === note.content ? normalizeMarks(note.marks, body) : [];
+  }
+  if (!body) throw new Error("请填写按文");
   note.content = body;
+  note.marks = nextMarks;
   note.date = nextDate;
   note.theme = trimStr(theme);
   note.updatedAt = isoNow();
@@ -833,6 +1135,64 @@ function appendHighlighted(parent, value, terms) {
   }
   if (lastIndex < str.length) {
     parent.appendChild(document.createTextNode(str.slice(lastIndex)));
+  }
+  return parent;
+}
+function appendStyledText(parent, value, rawMarks, terms) {
+  const str = String(value ?? "");
+  if (!str) return parent;
+  const marks = normalizeMarks(rawMarks, str);
+  const cleaned = [...new Set((terms || []).filter(Boolean))].sort((a, b) => b.length - a.length);
+  const hits = [];
+  if (cleaned.length > 0) {
+    let regex;
+    try {
+      regex = new RegExp(`(${cleaned.map(escapeRegExp).join("|")})`, "gi");
+    } catch {
+      regex = null;
+    }
+    if (regex) {
+      let match;
+      while ((match = regex.exec(str)) !== null) {
+        if (match[0].length === 0) {
+          regex.lastIndex += 1;
+          continue;
+        }
+        hits.push({ start: match.index, end: match.index + match[0].length });
+      }
+    }
+  }
+  if (marks.length === 0 && hits.length === 0) {
+    parent.appendChild(document.createTextNode(str));
+    return parent;
+  }
+  const boundaries = /* @__PURE__ */ new Set([0, str.length]);
+  for (const mark of marks) {
+    boundaries.add(mark.start);
+    boundaries.add(mark.end);
+  }
+  for (const hit of hits) {
+    boundaries.add(hit.start);
+    boundaries.add(hit.end);
+  }
+  const points = [...boundaries].filter((n) => n >= 0 && n <= str.length).sort((a, b) => a - b);
+  const stackRank = Object.fromEntries(MARK_STACK_ORDER.map((style, index) => [style, index]));
+  for (let index = 0; index < points.length - 1; index += 1) {
+    const from = points[index];
+    const to = points[index + 1];
+    if (from >= to) continue;
+    const piece = str.slice(from, to);
+    const isHit = hits.some((hit) => hit.start <= from && to <= hit.end);
+    let node = isHit ? h("mark", { cls: "yd-hit", text: piece }) : document.createTextNode(piece);
+    const active = marks.filter((mark) => mark.start <= from && to <= mark.end).sort((a, b) => (stackRank[a.style] ?? 99) - (stackRank[b.style] ?? 99));
+    for (let cursor = active.length - 1; cursor >= 0; cursor -= 1) {
+      const style = active[cursor].style;
+      node = h("span", {
+        cls: ["yd-text-mark", `yd-mark-${style}`],
+        attrs: { "data-mark": style }
+      }, node);
+    }
+    parent.appendChild(node);
   }
   return parent;
 }
@@ -1291,44 +1651,6 @@ var AddReadingModal = class extends FormModal {
     });
   }
 };
-var EditReadingModal = class extends FormModal {
-  constructor(app, plugin, options = {}) {
-    super(app, plugin, { ...options, title: "编辑原文" });
-    this.passageId = options.passageId;
-    this.readingId = options.readingId;
-    this.submitLabel = "保存修改";
-  }
-  buildForm(form) {
-    const data = this.plugin.data;
-    const passage = getPassage(data, this.passageId);
-    const reading = passage?.readings.find((item) => item.id === this.readingId);
-    if (!passage || !reading) throw new Error("找不到要编辑的版本原文");
-    this.passage = passage;
-    const edition = data.editions.find((item) => item.id === reading.editionId);
-    form.appendChild(contextBox(
-      `《${passage.work}》· ${passage.chapter} · 第 ${passage.sentenceNo} 句`,
-      `版本：${edition?.name || "未知版本"}${edition?.citation ? ` · ${edition.citation}` : ""}`
-    ));
-    this.textInput = makeTextarea(reading.text, { rows: 6, ariaLabel: "原典原文" });
-    form.appendChild(this.field("原文", this.textInput, { required: true }));
-  }
-  afterBuild() {
-    this.textInput.focus();
-  }
-  handleSubmit() {
-    this.trySubmit(async () => {
-      const text2 = trimStr(this.textInput.value);
-      await this.plugin.commit((data) => updateReading(data, {
-        passageId: this.passageId,
-        readingId: this.readingId,
-        text: text2
-      }));
-      new import_obsidian2.Notice("原文已更新");
-      this.close();
-      if (this.onSaved) this.onSaved({ type: "reading", passageId: this.passageId });
-    });
-  }
-};
 var EditPassageMetaModal = class extends FormModal {
   constructor(app, plugin, options = {}) {
     super(app, plugin, { ...options, title: "编辑篇目与句号" });
@@ -1694,67 +2016,6 @@ var AddCommentaryModal = class extends FormModal {
     });
   }
 };
-var EditCommentaryModal = class extends FormModal {
-  constructor(app, plugin, options = {}) {
-    super(app, plugin, { ...options, title: "编辑注" });
-    this.commentaryId = options.commentaryId;
-    this.submitLabel = "保存修改";
-  }
-  buildForm(form) {
-    const data = this.plugin.data;
-    const commentary = data.commentaries.find((item) => item.id === this.commentaryId);
-    if (!commentary) throw new Error("找不到要编辑的注");
-    this.commentary = commentary;
-    const passage = getPassage(data, commentary.passageId);
-    if (passage) {
-      form.appendChild(contextBox(passageRef(passage), passage.readings[0]?.text || ""));
-    }
-    this.authorInput = makeInput(commentary.author, { ariaLabel: "注者人名" });
-    this.bookInput = makeInput(commentary.book, { ariaLabel: "书名" });
-    this.publisherInput = makeInput(commentary.publisher || "", { ariaLabel: "出版社" });
-    this.yearInput = makeInput(commentary.year || "", { ariaLabel: "出版时间（年）" });
-    this.pageInput = makeInput(commentary.page, { ariaLabel: "页码" });
-    this.contentInput = makeTextarea(commentary.content, { rows: 6, ariaLabel: "注文" });
-    form.appendChild(
-      h(
-        "div",
-        { cls: "yd-field-row is-three" },
-        this.field("注者（人名）", this.authorInput, { required: true }),
-        this.field("书名", this.bookInput),
-        this.field("出版社", this.publisherInput)
-      )
-    );
-    form.appendChild(
-      h(
-        "div",
-        { cls: "yd-field-row" },
-        this.field("出版时间（年）", this.yearInput, { hint: "只填年份即可，如 2011" }),
-        this.field("页码", this.pageInput)
-      )
-    );
-    form.appendChild(h("div", { cls: "yd-help", text: "书名、出版社、出版时间、页码缺失时会标为“待补”。" }));
-    form.appendChild(this.field("注文", this.contentInput, { required: true }));
-  }
-  afterBuild() {
-    this.contentInput.focus();
-  }
-  handleSubmit() {
-    this.trySubmit(async () => {
-      const commentary = await this.plugin.commit((data) => updateCommentary(data, {
-        id: this.commentaryId,
-        author: trimStr(this.authorInput.value),
-        book: trimStr(this.bookInput.value),
-        publisher: trimStr(this.publisherInput.value),
-        year: trimStr(this.yearInput.value),
-        page: trimStr(this.pageInput.value),
-        content: trimStr(this.contentInput.value)
-      }));
-      new import_obsidian2.Notice("注已更新");
-      this.close();
-      if (this.onSaved) this.onSaved({ type: "commentary", passageId: commentary.passageId, commentaryId: commentary.id });
-    });
-  }
-};
 var AddNoteModal = class extends FormModal {
   constructor(app, plugin, options = {}) {
     super(app, plugin, { ...options, title: "添加自己的按" });
@@ -1807,53 +2068,6 @@ var AddNoteModal = class extends FormModal {
       new import_obsidian2.Notice("按已保存");
       this.close();
       if (this.onSaved) this.onSaved({ type: "note", passageId, noteId: note.id, theme: note.theme });
-    });
-  }
-};
-var EditNoteModal = class extends FormModal {
-  constructor(app, plugin, options = {}) {
-    super(app, plugin, { ...options, title: "编辑按" });
-    this.noteId = options.noteId;
-    this.submitLabel = "保存修改";
-  }
-  buildForm(form) {
-    const data = this.plugin.data;
-    const note = data.notes.find((item) => item.id === this.noteId);
-    if (!note) throw new Error("找不到要编辑的按");
-    this.note = note;
-    const passage = getPassage(data, note.passageId);
-    if (passage) {
-      form.appendChild(contextBox(passageRef(passage), passage.readings[0]?.text || ""));
-    }
-    const listThemeId = `yd-themes-${uid("l")}`;
-    this.contentInput = makeTextarea(note.content, { rows: 7, ariaLabel: "按文" });
-    this.dateInput = makeInput(note.date, { type: "date", ariaLabel: "日期" });
-    this.themeInput = makeInput(note.theme, { placeholder: "如：性自命出、心性论", list: listThemeId, ariaLabel: "项目主题" });
-    form.appendChild(makeDatalist(listThemeId, getThemes(data)));
-    form.appendChild(this.field("按文", this.contentInput, { required: true }));
-    form.appendChild(
-      h(
-        "div",
-        { cls: "yd-field-row" },
-        this.field("日期", this.dateInput, { required: true }),
-        this.field("项目主题", this.themeInput)
-      )
-    );
-  }
-  afterBuild() {
-    this.contentInput.focus();
-  }
-  handleSubmit() {
-    this.trySubmit(async () => {
-      const note = await this.plugin.commit((data) => updateNote(data, {
-        id: this.noteId,
-        content: trimStr(this.contentInput.value),
-        date: trimStr(this.dateInput.value),
-        theme: trimStr(this.themeInput.value)
-      }));
-      new import_obsidian2.Notice("按已更新");
-      this.close();
-      if (this.onSaved) this.onSaved({ type: "note", passageId: note.passageId, noteId: note.id, theme: note.theme });
     });
   }
 };
@@ -2036,7 +2250,7 @@ function buildExportPayload(data, scopeInput = {}, options = {}) {
     format: DATABASE_EXPORT_FORMAT,
     formatVersion: DATABASE_FORMAT_VERSION,
     exportedAt: now.toISOString(),
-    source: { pluginId: "yuandian-workbench", pluginVersion: trimStr(options.pluginVersion) || "1.2.0" },
+    source: { pluginId: "yuandian-workbench", pluginVersion: trimStr(options.pluginVersion) || "1.4.0" },
     includes: { commentaries: includeCommentaries, notes: includeNotes },
     scope,
     counts: summarizeData(exportData),
@@ -2229,7 +2443,7 @@ function applyDatabaseImport(currentData, incomingData, mode = "merge", options 
       for (const reading of incomingPassage.readings) {
         const editionId = editionIdMap.get(reading.editionId);
         if (!editionId) continue;
-        target.readings.push({ id: uid("r"), editionId, text: reading.text });
+        target.readings.push({ id: uid("r"), editionId, text: reading.text, marks: cloneMarks(reading.marks) });
         summary.added.readings += 1;
       }
       currentData.passages.push(target);
@@ -2251,7 +2465,7 @@ function applyDatabaseImport(currentData, incomingData, mode = "merge", options 
           summary.skipped.readings += 1;
           continue;
         }
-        target.readings.push({ id: uid("r"), editionId, text: reading.text });
+        target.readings.push({ id: uid("r"), editionId, text: reading.text, marks: cloneMarks(reading.marks) });
         summary.added.readings += 1;
         changed = true;
       }
@@ -2276,7 +2490,8 @@ function applyDatabaseImport(currentData, incomingData, mode = "merge", options 
     commentary.publisher || "",
     commentary.year || "",
     commentary.page || "",
-    commentary.content
+    commentary.content,
+    marksKey(commentary.marks, commentary.content)
   ].join("\0")));
   for (const incomingCommentary of incomingData.commentaries) {
     const targetPassageId = passageIdMap.get(incomingCommentary.passageId);
@@ -2288,7 +2503,8 @@ function applyDatabaseImport(currentData, incomingData, mode = "merge", options 
       incomingCommentary.publisher || "",
       incomingCommentary.year || "",
       incomingCommentary.page || "",
-      incomingCommentary.content
+      incomingCommentary.content,
+      marksKey(incomingCommentary.marks, incomingCommentary.content)
     ].join("\0");
     if (commentaryKeys.has(key)) {
       summary.skipped.commentaries += 1;
@@ -2303,6 +2519,7 @@ function applyDatabaseImport(currentData, incomingData, mode = "merge", options 
       year: incomingCommentary.year || "",
       page: incomingCommentary.page || "",
       content: incomingCommentary.content,
+      marks: cloneMarks(incomingCommentary.marks),
       createdAt: incomingCommentary.createdAt || now,
       updatedAt: now
     });
@@ -2310,11 +2527,17 @@ function applyDatabaseImport(currentData, incomingData, mode = "merge", options 
     summary.added.commentaries += 1;
     touchExistingPassage(targetPassageId);
   }
-  const noteKeys = new Set(currentData.notes.map((note) => [note.passageId, note.content, note.date || "", note.theme || ""].join("\0")));
+  const noteKeys = new Set(currentData.notes.map((note) => [note.passageId, note.content, note.date || "", note.theme || "", marksKey(note.marks, note.content)].join("\0")));
   for (const incomingNote of incomingData.notes) {
     const targetPassageId = passageIdMap.get(incomingNote.passageId);
     if (!targetPassageId) continue;
-    const key = [targetPassageId, incomingNote.content, incomingNote.date || "", incomingNote.theme || ""].join("\0");
+    const key = [
+      targetPassageId,
+      incomingNote.content,
+      incomingNote.date || "",
+      incomingNote.theme || "",
+      marksKey(incomingNote.marks, incomingNote.content)
+    ].join("\0");
     if (noteKeys.has(key)) {
       summary.skipped.notes += 1;
       continue;
@@ -2323,6 +2546,7 @@ function applyDatabaseImport(currentData, incomingData, mode = "merge", options 
       id: uid("n"),
       passageId: targetPassageId,
       content: incomingNote.content,
+      marks: cloneMarks(incomingNote.marks),
       date: incomingNote.date || now.slice(0, 10),
       theme: incomingNote.theme || "",
       createdAt: incomingNote.createdAt || now,
@@ -2911,7 +3135,186 @@ function formatCardCopy(card = {}) {
   return [header, ...sections].join("\n\n");
 }
 
+// src/rich-editor.js
+var DEFAULT_HINT = "选中文字后点上方样式，再点一次同一项即可取消。下划线、波浪线、底部圈点三选一；加粗、斜体、方框可与高亮叠加。";
+var NO_SELECTION_HINT = "请先选中要加样式的文字。";
+var TOOLBAR_ITEMS = [
+  { style: "underline", kind: "sample" },
+  { style: "wavy", kind: "sample" },
+  { style: "emphasis", kind: "sample" },
+  { style: "box", kind: "sample" },
+  { style: "bold", kind: "sample", sepBefore: true },
+  { style: "italic", kind: "sample" },
+  { style: "highlight-yellow", kind: "swatch", sepBefore: true },
+  { style: "highlight-green", kind: "swatch" }
+];
+function createRichEditor({ text: text2 = "", marks = [], variant = "commentary", ariaLabel = "正文", placeholder = "", onChange = null } = {}) {
+  const initialText = String(text2 ?? "");
+  const state = {
+    text: initialText,
+    marks: normalizeMarks(marks, initialText)
+  };
+  const toolbar = h("div", { cls: "yd-mark-toolbar", attrs: { role: "group", "aria-label": "文字样式" } });
+  toolbar.appendChild(h("span", { cls: "yd-mark-toolbar-caption", text: "样式" }));
+  const buttons = /* @__PURE__ */ new Map();
+  TOOLBAR_ITEMS.forEach((item) => {
+    const label = MARK_LABELS[item.style];
+    const content = item.kind === "swatch" ? [
+      h("span", { cls: ["yd-swatch", item.style === "highlight-yellow" ? "is-yellow" : "is-green"], attrs: { "aria-hidden": "true" } }),
+      h("span", { text: label })
+    ] : [h("span", { cls: ["yd-tb-sample", `is-${item.style}`], text: label })];
+    const button = h(
+      "button",
+      {
+        cls: "yd-btn yd-mark-btn",
+        attrs: {
+          type: "button",
+          "aria-pressed": "false",
+          "aria-label": label,
+          title: `${label}（对选中文字生效，再点一次取消）`,
+          "data-mark": item.style
+        }
+      },
+      content
+    );
+    if (item.sepBefore) toolbar.appendChild(h("span", { cls: "yd-mark-toolbar-sep", attrs: { "aria-hidden": "true" } }));
+    button.addEventListener("mousedown", (event) => {
+      event.preventDefault();
+    });
+    button.addEventListener("click", () => applyStyle(item.style));
+    buttons.set(item.style, button);
+    toolbar.appendChild(button);
+  });
+  const backdrop = h("div", { cls: "yd-rich-backdrop", attrs: { "aria-hidden": "true", "data-role": "rich-preview" } });
+  const input = h("textarea", {
+    cls: "yd-rich-input",
+    attrs: {
+      rows: 1,
+      spellcheck: "false",
+      autocomplete: "off",
+      autocapitalize: "off",
+      "aria-label": ariaLabel,
+      "data-role": "rich-input"
+    }
+  });
+  input.value = state.text;
+  const field = h("div", { cls: "yd-rich-field" }, backdrop, input);
+  const hint = h("div", { cls: "yd-editor-hint", text: DEFAULT_HINT, attrs: { "data-role": "mark-hint" } });
+  const el = h("div", { cls: ["yd-rich-editor", `is-${variant}`] }, toolbar, field, hint);
+  function renderBackdrop() {
+    clear(backdrop);
+    if (!state.text && placeholder) {
+      backdrop.appendChild(h("span", { cls: "yd-rich-placeholder", text: placeholder }));
+    }
+    appendStyledText(backdrop, state.text, state.marks, null);
+    backdrop.appendChild(document.createTextNode("​"));
+  }
+  function updateToolbar() {
+    const start = input.selectionStart;
+    const end = input.selectionEnd;
+    const active = selectionStyleState(state.marks, start, end, state.text);
+    for (const [style, button] of buttons) {
+      const pressed = Boolean(active[style]);
+      button.classList.toggle("is-active", pressed);
+      button.setAttribute("aria-pressed", pressed ? "true" : "false");
+    }
+    if (end > start && hint.classList.contains("is-warn")) {
+      hint.textContent = DEFAULT_HINT;
+      hint.classList.remove("is-warn");
+    }
+  }
+  function emitChange() {
+    if (typeof onChange === "function") {
+      onChange({ text: state.text, marks: cloneMarks(state.marks) });
+    }
+  }
+  function applyStyle(style) {
+    const start = input.selectionStart;
+    const end = input.selectionEnd;
+    if (start === end) {
+      hint.textContent = NO_SELECTION_HINT;
+      hint.classList.add("is-warn");
+      input.focus({ preventScroll: true });
+      return;
+    }
+    const nextMarks = toggleMarkStyle(state.marks, start, end, style, state.text);
+    state.marks = nextMarks;
+    renderBackdrop();
+    updateToolbar();
+    input.focus({ preventScroll: true });
+    input.setSelectionRange(start, end);
+    emitChange();
+  }
+  input.addEventListener("input", () => {
+    const nextText = input.value;
+    if (nextText !== state.text) {
+      state.marks = adjustMarksForEdit(state.marks, state.text, nextText);
+      state.text = nextText;
+      renderBackdrop();
+    }
+    updateToolbar();
+    emitChange();
+  });
+  for (const eventName of ["select", "keyup", "mouseup", "focus", "selectionchange"]) {
+    input.addEventListener(eventName, updateToolbar);
+  }
+  renderBackdrop();
+  updateToolbar();
+  return {
+    el,
+    input,
+    getState: () => ({ text: state.text, marks: cloneMarks(state.marks) })
+  };
+}
+
 // src/view.js
+function editorStateFrom(rawText, rawMarks) {
+  const raw = String(rawText ?? "");
+  const normalized = raw.replace(/\r\n?/g, "\n");
+  const safeMarks = normalizeMarks(rawMarks, raw);
+  return {
+    text: normalized,
+    marks: normalized === raw ? safeMarks : adjustMarksForEdit(safeMarks, raw, normalized)
+  };
+}
+function inlineInput(ariaLabel, value, options = {}) {
+  const { type = "text", placeholder = "", list = "" } = options;
+  const input = h("input", {
+    cls: "yd-input",
+    attrs: {
+      type,
+      placeholder: placeholder || void 0,
+      list: list || void 0,
+      "aria-label": ariaLabel,
+      autocomplete: "off",
+      spellcheck: "false"
+    }
+  });
+  input.value = value ?? "";
+  return input;
+}
+function editorField(label, control, options = {}) {
+  const { required = false, cls = [] } = options;
+  return h(
+    "label",
+    { cls: ["yd-editor-field", ...cls] },
+    h(
+      "span",
+      { cls: "yd-editor-label" },
+      label,
+      required ? h("span", { cls: "yd-editor-required", text: " *", attrs: { "aria-hidden": "true" } }) : null
+    ),
+    control
+  );
+}
+function richEditorField(label, control) {
+  return h(
+    "div",
+    { cls: "yd-editor-field is-rich" },
+    h("span", { cls: "yd-editor-label", text: label }),
+    control
+  );
+}
 var SCOPE_TITLES = {
   all: "检索全部：原典 + 注（含出处：人名、书名、出版社、出版时间、页码）+ 按（含日期、主题）；结果保留整张句卡",
   original: "只检索原典原文；结果中收起注与按",
@@ -2928,6 +3331,7 @@ var WorkbenchView = class extends import_obsidian4.ItemView {
     this.state = defaultState();
     this.lastResult = null;
     this.root = null;
+    this.editing = null;
   }
   getViewType() {
     return VIEW_TYPE;
@@ -2957,6 +3361,7 @@ var WorkbenchView = class extends import_obsidian4.ItemView {
     this.renderAll();
   }
   async onClose() {
+    this.editing = null;
     this.root = null;
     this.contentEl.removeClass("yd-view");
     this.contentEl.empty();
@@ -3409,7 +3814,9 @@ var WorkbenchView = class extends import_obsidian4.ItemView {
           h("span", { cls: "yd-context-edition", text: editionName })
         )
       );
-      ctx.appendChild(h("p", { cls: "yd-context-text", text: contextReading.text }));
+      const contextText = h("p", { cls: "yd-context-text" });
+      appendStyledText(contextText, contextReading.text, contextReading.marks, null);
+      ctx.appendChild(contextText);
       body.appendChild(ctx);
     }
     if (readings.length > 0) {
@@ -3423,6 +3830,13 @@ var WorkbenchView = class extends import_obsidian4.ItemView {
     return article;
   }
   buildReading(passage, reading, terms) {
+    if (this.isEditingItem("reading", reading.id)) {
+      return h(
+        "div",
+        { cls: "yd-reading is-editing", dataset: { readingId: reading.id } },
+        this.buildReadingEditor(passage, reading)
+      );
+    }
     const edition = reading.edition || getEdition(this.data, reading.editionId);
     const meta = h(
       "div",
@@ -3449,7 +3863,7 @@ var WorkbenchView = class extends import_obsidian4.ItemView {
       )
     );
     const textEl = h("p", { cls: "yd-original-text" });
-    appendHighlighted(textEl, reading.text, terms);
+    appendStyledText(textEl, reading.text, reading.marks, terms);
     return h("div", { cls: "yd-reading", dataset: { readingId: reading.id } }, meta, textEl);
   }
   buildCommentarySection(commentaries, terms) {
@@ -3463,6 +3877,16 @@ var WorkbenchView = class extends import_obsidian4.ItemView {
       )
     );
     for (const commentary of commentaries) {
+      if (this.isEditingItem("commentary", commentary.id)) {
+        section.appendChild(
+          h(
+            "div",
+            { cls: "yd-commentary is-editing", dataset: { commentaryId: commentary.id } },
+            this.buildCommentaryEditor(commentary)
+          )
+        );
+        continue;
+      }
       const authorEl = h("span", { cls: "yd-author" });
       appendHighlighted(authorEl, commentary.author, terms);
       const sourceEl = h("span", { cls: "yd-source" });
@@ -3520,7 +3944,7 @@ var WorkbenchView = class extends import_obsidian4.ItemView {
         )
       );
       const body = h("div", { cls: "yd-commentary-text" });
-      appendHighlighted(body, commentary.content, terms);
+      appendStyledText(body, commentary.content, commentary.marks, terms);
       section.appendChild(h("div", { cls: "yd-commentary", dataset: { commentaryId: commentary.id } }, head, body));
     }
     return section;
@@ -3536,6 +3960,16 @@ var WorkbenchView = class extends import_obsidian4.ItemView {
       )
     );
     for (const note of notes) {
+      if (this.isEditingItem("note", note.id)) {
+        section.appendChild(
+          h(
+            "div",
+            { cls: "yd-note is-editing", dataset: { noteId: note.id } },
+            this.buildNoteEditor(note)
+          )
+        );
+        continue;
+      }
       const dateValue = h("span", { cls: "yd-note-date" });
       appendHighlighted(dateValue, note.date, terms);
       const meta = h(
@@ -3571,10 +4005,371 @@ var WorkbenchView = class extends import_obsidian4.ItemView {
         )
       );
       const body = h("div", { cls: "yd-note-text" });
-      appendHighlighted(body, note.content, terms);
+      appendStyledText(body, note.content, note.marks, terms);
       section.appendChild(h("div", { cls: "yd-note", dataset: { noteId: note.id } }, head, body));
     }
     return section;
+  }
+  /* ---------------------------- 原地编辑 ---------------------------- */
+  isEditingItem(kind, itemId) {
+    return Boolean(this.editing && this.editing.kind === kind && this.editing.itemId === itemId);
+  }
+  bindDraftField(control, key) {
+    control.addEventListener("input", () => {
+      if (!this.editing) return;
+      this.editing.draft[key] = control.value;
+      this.setEditingError("");
+    });
+    return control;
+  }
+  updateDraft(patch) {
+    if (!this.editing) return;
+    Object.assign(this.editing.draft, patch);
+    if (this.editing.error) this.setEditingError("");
+  }
+  buildEditorActions() {
+    const cancel = h("button", {
+      cls: "yd-btn yd-inline-btn is-secondary",
+      text: "取消",
+      attrs: { type: "button", "data-action": "cancel-edit", title: "放弃修改（Esc）" }
+    });
+    const save = h("button", {
+      cls: "yd-btn yd-inline-btn is-primary",
+      text: "保存修改",
+      attrs: { type: "button", "data-action": "save-edit", "data-role": "save-edit", title: "保存修改（Ctrl+Enter）" }
+    });
+    cancel.addEventListener("click", () => this.cancelEdit());
+    save.addEventListener("click", () => {
+      void this.saveEdit();
+    });
+    return h("div", { cls: "yd-editor-actions" }, cancel, save);
+  }
+  wrapInlineEditor({ kind, id, extraCls = [], kicker, topNote = "", fields = [] }) {
+    const editing = this.editing;
+    const errorEl = h("div", {
+      cls: ["yd-form-error", "yd-inline-error", editing?.error && "is-visible"],
+      text: editing?.error || "",
+      attrs: { role: "alert", "data-role": "edit-error" }
+    });
+    const el = h(
+      "div",
+      { cls: ["yd-inline-editor", ...extraCls], dataset: { editor: kind, itemId: id } },
+      h(
+        "div",
+        { cls: "yd-editor-top" },
+        h("span", { cls: "yd-editor-kicker", text: kicker }),
+        topNote ? h("span", { cls: "yd-editor-topnote", text: topNote }) : null
+      ),
+      ...fields,
+      errorEl,
+      this.buildEditorActions()
+    );
+    el.addEventListener("keydown", (event) => {
+      if (event.isComposing) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        this.cancelEdit();
+      } else if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+        event.preventDefault();
+        void this.saveEdit();
+      }
+    });
+    return el;
+  }
+  buildReadingEditor(passage, reading) {
+    const draft = this.editing.draft;
+    const nameInput = this.bindDraftField(
+      inlineInput("版本名称", draft.editionName, { placeholder: "如：王弼本、帛书本" }),
+      "editionName"
+    );
+    const citationInput = this.bindDraftField(
+      inlineInput("版本出处", draft.editionCitation, { placeholder: "如：中华书局，2011（可留空）" }),
+      "editionCitation"
+    );
+    const rich = createRichEditor({
+      text: draft.text,
+      marks: draft.marks,
+      variant: "original",
+      ariaLabel: "原典原文",
+      placeholder: "输入这一版本的原典原文…",
+      onChange: ({ text: text2, marks }) => this.updateDraft({ text: text2, marks })
+    });
+    return this.wrapInlineEditor({
+      kind: "reading",
+      id: reading.id,
+      extraCls: ["is-reading"],
+      kicker: "编辑原典",
+      topNote: `版本属于《${passage.work}》：名称与出处的改动会同步到使用该版本的所有句子`,
+      fields: [
+        h(
+          "div",
+          { cls: "yd-editor-grid is-two" },
+          editorField("版本名称", nameInput, { required: true }),
+          editorField("版本出处", citationInput)
+        ),
+        richEditorField("原文", rich.el)
+      ]
+    });
+  }
+  buildCommentaryEditor(commentary) {
+    const draft = this.editing.draft;
+    const authorInput = this.bindDraftField(inlineInput("注者人名", draft.author, { placeholder: "如：王弼、朱熹" }), "author");
+    const bookInput = this.bindDraftField(inlineInput("书名", draft.book, { placeholder: "如：老子道德经注" }), "book");
+    const publisherInput = this.bindDraftField(inlineInput("出版社", draft.publisher, { placeholder: "如：中华书局" }), "publisher");
+    const yearInput = this.bindDraftField(inlineInput("出版时间（年）", draft.year, { placeholder: "如：2011" }), "year");
+    const pageInput = this.bindDraftField(inlineInput("页码", draft.page, { placeholder: "如：12 或 12–13" }), "page");
+    const rich = createRichEditor({
+      text: draft.text,
+      marks: draft.marks,
+      variant: "commentary",
+      ariaLabel: "注文",
+      placeholder: "录入注文原文…",
+      onChange: ({ text: text2, marks }) => this.updateDraft({ text: text2, marks })
+    });
+    return this.wrapInlineEditor({
+      kind: "commentary",
+      id: commentary.id,
+      extraCls: ["is-commentary"],
+      kicker: "编辑注",
+      fields: [
+        h(
+          "div",
+          { cls: "yd-editor-grid is-three" },
+          editorField("注者（人名）", authorInput, { required: true }),
+          editorField("书名", bookInput),
+          editorField("出版社", publisherInput)
+        ),
+        h(
+          "div",
+          { cls: "yd-editor-grid is-two" },
+          editorField("出版时间（年）", yearInput),
+          editorField("页码", pageInput)
+        ),
+        richEditorField("注文", rich.el)
+      ]
+    });
+  }
+  buildNoteEditor(note) {
+    const draft = this.editing.draft;
+    const themeListId = `yd-editor-themes-${uid("l")}`;
+    const dateInput = this.bindDraftField(inlineInput("日期", draft.date, { type: "date" }), "date");
+    const themeInput = this.bindDraftField(
+      inlineInput("项目主题", draft.theme, { placeholder: "如：性自命出、心性论", list: themeListId }),
+      "theme"
+    );
+    const themeList = h("datalist", { attrs: { id: themeListId } });
+    for (const theme of getThemes(this.data)) themeList.appendChild(h("option", { attrs: { value: theme } }));
+    const rich = createRichEditor({
+      text: draft.text,
+      marks: draft.marks,
+      variant: "note",
+      ariaLabel: "按文",
+      placeholder: "写下自己的理解、疑问、联想或待查线索…",
+      onChange: ({ text: text2, marks }) => this.updateDraft({ text: text2, marks })
+    });
+    return this.wrapInlineEditor({
+      kind: "note",
+      id: note.id,
+      extraCls: ["is-note"],
+      kicker: "编辑按",
+      fields: [
+        richEditorField("按文", rich.el),
+        h(
+          "div",
+          { cls: "yd-editor-grid is-two" },
+          editorField("日期", dateInput, { required: true }),
+          editorField("项目主题", themeInput)
+        ),
+        themeList
+      ]
+    });
+  }
+  startEdit(kind, passageId, itemId) {
+    const data = this.data;
+    if (this.editing) {
+      if (this.editing.kind === kind && this.editing.itemId === itemId) {
+        this.focusActiveEditor();
+        return;
+      }
+      if (this.isEditDirty()) {
+        new import_obsidian4.Notice("请先保存或取消当前正在编辑的内容");
+        this.focusActiveEditor();
+        return;
+      }
+      this.editing = null;
+    }
+    let draft;
+    let resolvedPassageId = passageId;
+    if (kind === "reading") {
+      const passage = getPassage(data, passageId);
+      const reading = passage?.readings.find((item) => item.id === itemId);
+      if (!passage || !reading) return;
+      const edition = getEdition(data, reading.editionId);
+      draft = {
+        ...editorStateFrom(reading.text, reading.marks),
+        editionName: edition?.name || "",
+        editionCitation: edition?.citation || ""
+      };
+    } else if (kind === "commentary") {
+      const commentary = data.commentaries.find((item) => item.id === itemId);
+      if (!commentary) return;
+      resolvedPassageId = commentary.passageId;
+      draft = {
+        ...editorStateFrom(commentary.content, commentary.marks),
+        author: commentary.author || "",
+        book: commentary.book || "",
+        publisher: commentary.publisher || "",
+        year: commentary.year || "",
+        page: commentary.page || ""
+      };
+    } else if (kind === "note") {
+      const note = data.notes.find((item) => item.id === itemId);
+      if (!note) return;
+      resolvedPassageId = note.passageId;
+      draft = {
+        ...editorStateFrom(note.content, note.marks),
+        date: note.date || "",
+        theme: note.theme || ""
+      };
+    } else {
+      return;
+    }
+    this.editing = {
+      kind,
+      passageId: resolvedPassageId,
+      itemId,
+      draft,
+      original: JSON.stringify(draft),
+      error: "",
+      submitting: false
+    };
+    this.refreshResults();
+    this.focusActiveEditor();
+  }
+  isEditDirty() {
+    if (!this.editing) return false;
+    return JSON.stringify(this.editing.draft) !== this.editing.original;
+  }
+  focusActiveEditor() {
+    if (!this.editing || !this.resultsEl) return;
+    const wrapper = this.resultsEl.querySelector(".yd-inline-editor");
+    if (!wrapper) return;
+    const input = wrapper.querySelector(".yd-rich-input");
+    if (input) {
+      try {
+        input.focus({ preventScroll: true });
+      } catch {
+        input.focus();
+      }
+      const end = input.value.length;
+      try {
+        input.setSelectionRange(end, end);
+      } catch {
+      }
+    }
+    if (typeof wrapper.scrollIntoView === "function") wrapper.scrollIntoView({ block: "nearest" });
+    this.keepEditorBelowStickyBar(wrapper);
+  }
+  /** 搜索与筛选栏是吸顶的：编辑器滚到可见位置后，若顶部被吸顶栏盖住，就再往下让出这段高度。 */
+  keepEditorBelowStickyBar(wrapper) {
+    const topBar = this.topEl;
+    if (!wrapper || !topBar) return;
+    const overlap = topBar.getBoundingClientRect().bottom + 10 - wrapper.getBoundingClientRect().top;
+    if (overlap <= 0) return;
+    let scroller = wrapper.parentElement;
+    while (scroller && scroller !== document.body) {
+      const style = window.getComputedStyle(scroller);
+      if (/(auto|scroll)/.test(style.overflowY) && scroller.scrollHeight > scroller.clientHeight + 1) break;
+      scroller = scroller.parentElement;
+    }
+    if (scroller && scroller !== document.body) {
+      scroller.scrollTop = Math.max(0, scroller.scrollTop - overlap);
+    } else if (typeof window.scrollBy === "function") {
+      window.scrollBy(0, -overlap);
+    }
+  }
+  setEditingError(message) {
+    if (this.editing) this.editing.error = message || "";
+    const el = this.resultsEl?.querySelector(".yd-inline-editor .yd-inline-error");
+    if (el) {
+      el.textContent = message || "";
+      el.classList.toggle("is-visible", Boolean(message));
+    }
+  }
+  setEditorBusy(busy) {
+    const wrapper = this.resultsEl?.querySelector(".yd-inline-editor");
+    if (!wrapper) return;
+    wrapper.classList.toggle("is-submitting", Boolean(busy));
+    wrapper.querySelectorAll("input, textarea, button").forEach((el) => {
+      el.disabled = Boolean(busy);
+    });
+  }
+  cancelEdit() {
+    if (!this.editing || this.editing.submitting) return;
+    this.editing = null;
+    this.refreshResults();
+  }
+  async saveEdit() {
+    const editing = this.editing;
+    if (!editing || editing.submitting) return;
+    const { draft } = editing;
+    editing.submitting = true;
+    this.setEditorBusy(true);
+    let mutator;
+    let payload;
+    let successMessage;
+    if (editing.kind === "reading") {
+      mutator = (data) => updateReading(data, {
+        passageId: editing.passageId,
+        readingId: editing.itemId,
+        text: draft.text,
+        marks: draft.marks,
+        editionName: draft.editionName,
+        editionCitation: draft.editionCitation
+      });
+      payload = { type: "reading", passageId: editing.passageId };
+      successMessage = "原文与版本信息已更新";
+    } else if (editing.kind === "commentary") {
+      mutator = (data) => updateCommentary(data, {
+        id: editing.itemId,
+        author: draft.author,
+        book: draft.book,
+        publisher: draft.publisher,
+        year: draft.year,
+        page: draft.page,
+        content: draft.text,
+        marks: draft.marks
+      });
+      payload = { type: "commentary", passageId: editing.passageId, commentaryId: editing.itemId };
+      successMessage = "注已更新";
+    } else if (editing.kind === "note") {
+      mutator = (data) => updateNote(data, {
+        id: editing.itemId,
+        content: draft.text,
+        marks: draft.marks,
+        date: draft.date,
+        theme: draft.theme
+      });
+      payload = { type: "note", passageId: editing.passageId, noteId: editing.itemId, theme: trimStr(draft.theme) };
+      successMessage = "按已更新";
+    } else {
+      editing.submitting = false;
+      this.setEditorBusy(false);
+      return;
+    }
+    this.editing = null;
+    try {
+      await this.plugin.commit(mutator);
+      new import_obsidian4.Notice(successMessage);
+      this.afterSaved(payload);
+    } catch (error) {
+      this.editing = editing;
+      editing.submitting = false;
+      this.refreshResults();
+      this.setEditingError(error?.message || String(error));
+      this.focusActiveEditor();
+    }
   }
   renderEmptyOnboarding() {
     const actions = h(
@@ -3742,28 +4537,9 @@ var WorkbenchView = class extends import_obsidian4.ItemView {
       onSaved: (payload) => this.afterSaved(payload)
     }).open();
   }
-  openEditReading(passageId, readingId) {
-    new EditReadingModal(this.app, this.plugin, {
-      passageId,
-      readingId,
-      onSaved: (payload) => this.afterSaved(payload)
-    }).open();
-  }
   openEditPassageMeta(passageId) {
     new EditPassageMetaModal(this.app, this.plugin, {
       passageId,
-      onSaved: (payload) => this.afterSaved(payload)
-    }).open();
-  }
-  openEditCommentary(commentaryId) {
-    new EditCommentaryModal(this.app, this.plugin, {
-      commentaryId,
-      onSaved: (payload) => this.afterSaved(payload)
-    }).open();
-  }
-  openEditNote(noteId) {
-    new EditNoteModal(this.app, this.plugin, {
-      noteId,
       onSaved: (payload) => this.afterSaved(payload)
     }).open();
   }
@@ -3926,7 +4702,7 @@ var WorkbenchView = class extends import_obsidian4.ItemView {
         this.openAddReading(dataset.passageId);
         break;
       case "edit-reading":
-        this.openEditReading(dataset.passageId, dataset.readingId);
+        this.startEdit("reading", dataset.passageId, dataset.readingId);
         break;
       case "delete-reading":
         this.confirmDeleteReading(dataset.passageId, dataset.readingId);
@@ -3941,7 +4717,10 @@ var WorkbenchView = class extends import_obsidian4.ItemView {
         this.openAddCommentary(dataset.passageId);
         break;
       case "edit-commentary":
-        this.openEditCommentary(dataset.commentaryId);
+        {
+          const commentary = this.data.commentaries.find((item) => item.id === dataset.commentaryId);
+          if (commentary) this.startEdit("commentary", commentary.passageId, commentary.id);
+        }
         break;
       case "delete-commentary":
         this.confirmDeleteCommentary(dataset.commentaryId);
@@ -3950,7 +4729,10 @@ var WorkbenchView = class extends import_obsidian4.ItemView {
         this.openAddNote(dataset.passageId);
         break;
       case "edit-note":
-        this.openEditNote(dataset.noteId);
+        {
+          const note = this.data.notes.find((item) => item.id === dataset.noteId);
+          if (note) this.startEdit("note", note.passageId, note.id);
+        }
         break;
       case "delete-note":
         this.confirmDeleteNote(dataset.noteId);

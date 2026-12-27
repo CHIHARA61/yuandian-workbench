@@ -1,5 +1,21 @@
 // 原典注疏工作台 · 数据模型（纯函数，不依赖 Obsidian，可在 Node 中直接测试）
 
+import { normalizeMarks, trimFormattedText } from './marks.js';
+
+export {
+  MARK_GROUPS,
+  MARK_LABELS,
+  MARK_STACK_ORDER,
+  MARK_STYLES,
+  adjustMarksForEdit,
+  cloneMarks,
+  marksKey,
+  normalizeMarks,
+  selectionStyleState,
+  toggleMarkStyle,
+  trimFormattedText,
+} from './marks.js';
+
 export const SCHEMA_VERSION = 1;
 export const VIEW_TYPE = 'yuandian-workbench';
 export const SCOPES = ['all', 'original', 'commentary', 'note'];
@@ -78,11 +94,15 @@ export function normalizeData(raw) {
         sentenceNo: Math.max(1, Math.floor(Number(item.sentenceNo) || 1)),
         readings: (Array.isArray(item.readings) ? item.readings : [])
           .filter((reading) => reading && typeof reading === 'object')
-          .map((reading) => ({
-            id: makeId('r', reading.id),
-            editionId: trimStr(reading.editionId),
-            text: text(reading.text),
-          }))
+          .map((reading) => {
+            const body = text(reading.text);
+            return {
+              id: makeId('r', reading.id),
+              editionId: trimStr(reading.editionId),
+              text: body,
+              marks: normalizeMarks(reading.marks, body),
+            };
+          })
           .filter((reading) => reading.editionId && reading.text.trim()),
         createdAt,
         updatedAt: trimStr(item.updatedAt) || createdAt,
@@ -94,6 +114,7 @@ export function normalizeData(raw) {
     .filter((item) => item && typeof item === 'object')
     .map((item) => {
       const createdAt = trimStr(item.createdAt) || fallbackNow;
+      const body = text(item.content);
       return {
         id: makeId('c', item.id),
         passageId: trimStr(item.passageId),
@@ -102,7 +123,8 @@ export function normalizeData(raw) {
         publisher: trimStr(item.publisher),
         year: trimStr(item.year),
         page: trimStr(item.page),
-        content: text(item.content),
+        content: body,
+        marks: normalizeMarks(item.marks, body),
         createdAt,
         updatedAt: trimStr(item.updatedAt) || createdAt,
       };
@@ -113,10 +135,12 @@ export function normalizeData(raw) {
     .filter((item) => item && typeof item === 'object')
     .map((item) => {
       const createdAt = trimStr(item.createdAt) || fallbackNow;
+      const body = text(item.content);
       return {
         id: makeId('n', item.id),
         passageId: trimStr(item.passageId),
-        content: text(item.content),
+        content: body,
+        marks: normalizeMarks(item.marks, body),
         date: trimStr(item.date) || todayISO(),
         theme: trimStr(item.theme),
         createdAt,
@@ -369,7 +393,7 @@ export function applyImportPlan(data, plan, { now = isoNow() } = {}) {
         work: plan.work,
         chapter: plan.chapter,
         sentenceNo: item.sentenceNo,
-        readings: [{ id: uid('r'), editionId: plan.editionId, text: item.text }],
+        readings: [{ id: uid('r'), editionId: plan.editionId, text: item.text, marks: [] }],
         createdAt: now,
         updatedAt: now,
       };
@@ -385,7 +409,7 @@ export function applyImportPlan(data, plan, { now = isoNow() } = {}) {
     }
 
     if (item.action === 'addReading') {
-      passage.readings.push({ id: uid('r'), editionId: plan.editionId, text: item.text });
+      passage.readings.push({ id: uid('r'), editionId: plan.editionId, text: item.text, marks: [] });
       passage.updatedAt = now;
       if (!touchedSet.has(passage.id)) {
         touchedPassageIds.push(passage.id);
@@ -396,6 +420,7 @@ export function applyImportPlan(data, plan, { now = isoNow() } = {}) {
         || passage.readings.find((entry) => entry.editionId === plan.editionId);
       if (!reading) throw new Error(`第 ${item.sentenceNo} 句缺少要覆盖的版本，导入已中止`);
       reading.text = item.text;
+      reading.marks = [];
       passage.updatedAt = now;
       if (!touchedSet.has(passage.id)) {
         touchedPassageIds.push(passage.id);
@@ -474,7 +499,7 @@ export function addPassage(data, input = {}) {
     work,
     chapter,
     sentenceNo,
-    readings: [{ id: uid('r'), editionId: edition.id, text: body }],
+    readings: [{ id: uid('r'), editionId: edition.id, text: body, marks: [] }],
     createdAt: now,
     updatedAt: now,
   };
@@ -491,22 +516,74 @@ export function addReading(data, input = {}) {
   if (passage.readings.some((reading) => reading.editionId === edition.id)) {
     throw new Error(`第 ${passage.sentenceNo} 句已有“${edition.name}”这一版本，可直接编辑原文`);
   }
-  const reading = { id: uid('r'), editionId: edition.id, text: body };
+  const reading = { id: uid('r'), editionId: edition.id, text: body, marks: [] };
   passage.readings.push(reading);
   passage.updatedAt = isoNow();
   return { reading, edition };
 }
 
-export function updateReading(data, { passageId, readingId, text: body } = {}) {
+/**
+ * 修改一条版本原文；可同时传入 marks（轻量样式区间）以及 editionName / editionCitation。
+ * 版本属于整部原典：改了版本名称或出处，这本书里使用同一版本的其他句子也会同步显示新信息。
+ * 任何一项校验失败都不会改动数据（由调用方的 commit 快照兜底，这里先校验再赋值）。
+ */
+export function updateReading(data, { passageId, readingId, text: body, marks, editionName, editionCitation } = {}) {
   const passage = getPassage(data, passageId);
   if (!passage) throw new Error('找不到要修改的原句');
   const reading = passage.readings.find((item) => item.id === readingId);
   if (!reading) throw new Error('找不到要修改的版本原文');
-  const nextText = trimStr(body);
+
+  const rawBody = body === undefined ? reading.text : text(body);
+  let nextText;
+  let nextMarks;
+  if (marks !== undefined) {
+    const formatted = trimFormattedText(rawBody, marks);
+    nextText = formatted.text;
+    nextMarks = formatted.marks;
+  } else {
+    nextText = trimStr(rawBody);
+    nextMarks = nextText === reading.text ? normalizeMarks(reading.marks, nextText) : [];
+  }
   if (!nextText) throw new Error('原文不能为空');
+
+  const edition = data.editions.find((item) => item.id === reading.editionId) || null;
+  let editionPatch = null;
+  if (editionName !== undefined || editionCitation !== undefined) {
+    if (!edition) throw new Error('找不到这一句对应的版本，无法修改版本信息');
+    const nextName = editionName === undefined ? edition.name : trimStr(editionName);
+    const nextCitation = editionCitation === undefined ? (edition.citation || '') : trimStr(editionCitation);
+    if (!nextName) throw new Error('请填写版本名称');
+    const clash = data.editions.some(
+      (item) => item.id !== edition.id && item.work === edition.work && item.name === nextName,
+    );
+    if (clash) throw new Error(`《${edition.work}》已有名为“${nextName}”的版本，请换一个名称`);
+    editionPatch = { name: nextName, citation: nextCitation };
+  }
+
   reading.text = nextText;
+  reading.marks = nextMarks;
+  if (edition && editionPatch) {
+    edition.name = editionPatch.name;
+    edition.citation = editionPatch.citation;
+  }
   passage.updatedAt = isoNow();
   return { reading, edition: getEdition(data, reading.editionId) };
+}
+
+/** 单独修改版本名称与出处（同书内版本重名会被拒绝）。 */
+export function updateEdition(data, { id, name, citation } = {}) {
+  const edition = data.editions.find((item) => item.id === id);
+  if (!edition) throw new Error('找不到要修改的版本');
+  const nextName = trimStr(name);
+  if (!nextName) throw new Error('请填写版本名称');
+  const nextCitation = citation === undefined ? (edition.citation || '') : trimStr(citation);
+  const clash = data.editions.some(
+    (item) => item.id !== edition.id && item.work === edition.work && item.name === nextName,
+  );
+  if (clash) throw new Error(`《${edition.work}》已有名为“${nextName}”的版本，请换一个名称`);
+  edition.name = nextName;
+  edition.citation = nextCitation;
+  return edition;
 }
 
 export function deleteReading(data, { passageId, readingId } = {}) {
@@ -582,6 +659,7 @@ export function addCommentary(data, input = {}) {
     year: trimStr(input.year),
     page: trimStr(input.page),
     content: body,
+    marks: [],
     createdAt: now,
     updatedAt: now,
   };
@@ -590,12 +668,22 @@ export function addCommentary(data, input = {}) {
   return commentary;
 }
 
-export function updateCommentary(data, { id, author, book, publisher, year, page, content } = {}) {
+export function updateCommentary(data, { id, author, book, publisher, year, page, content, marks } = {}) {
   const commentary = data.commentaries.find((item) => item.id === id);
   if (!commentary) throw new Error('找不到要修改的注');
   const nextAuthor = trimStr(author);
-  const nextContent = trimStr(content);
   if (!nextAuthor) throw new Error('请填写注者人名');
+  const rawContent = content === undefined ? commentary.content : text(content);
+  let nextContent;
+  let nextMarks;
+  if (marks !== undefined) {
+    const formatted = trimFormattedText(rawContent, marks);
+    nextContent = formatted.text;
+    nextMarks = formatted.marks;
+  } else {
+    nextContent = trimStr(rawContent);
+    nextMarks = nextContent === commentary.content ? normalizeMarks(commentary.marks, nextContent) : [];
+  }
   if (!nextContent) throw new Error('请填写注文');
   commentary.author = nextAuthor;
   commentary.book = normalizeBookName(book);
@@ -603,6 +691,7 @@ export function updateCommentary(data, { id, author, book, publisher, year, page
   commentary.year = trimStr(year);
   commentary.page = trimStr(page);
   commentary.content = nextContent;
+  commentary.marks = nextMarks;
   commentary.updatedAt = isoNow();
   const passage = getPassage(data, commentary.passageId);
   if (passage) passage.updatedAt = commentary.updatedAt;
@@ -630,6 +719,7 @@ export function addNote(data, input = {}) {
     id: uid('n'),
     passageId: passage.id,
     content: body,
+    marks: [],
     date,
     theme: trimStr(input.theme),
     createdAt: now,
@@ -640,14 +730,25 @@ export function addNote(data, input = {}) {
   return note;
 }
 
-export function updateNote(data, { id, content, date, theme } = {}) {
+export function updateNote(data, { id, content, marks, date, theme } = {}) {
   const note = data.notes.find((item) => item.id === id);
   if (!note) throw new Error('找不到要修改的按');
-  const body = trimStr(content);
-  if (!body) throw new Error('请填写按文');
   const nextDate = trimStr(date) || todayISO();
   if (!DATE_RE.test(nextDate)) throw new Error('日期格式应为 YYYY-MM-DD');
+  const rawContent = content === undefined ? note.content : text(content);
+  let body;
+  let nextMarks;
+  if (marks !== undefined) {
+    const formatted = trimFormattedText(rawContent, marks);
+    body = formatted.text;
+    nextMarks = formatted.marks;
+  } else {
+    body = trimStr(rawContent);
+    nextMarks = body === note.content ? normalizeMarks(note.marks, body) : [];
+  }
+  if (!body) throw new Error('请填写按文');
   note.content = body;
+  note.marks = nextMarks;
   note.date = nextDate;
   note.theme = trimStr(theme);
   note.updatedAt = isoNow();

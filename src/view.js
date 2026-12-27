@@ -14,7 +14,15 @@ import {
   getStats,
   getThemes,
   getWorks,
+  adjustMarksForEdit,
+  cloneMarks,
+  normalizeMarks,
   searchPassages,
+  trimStr,
+  uid,
+  updateCommentary,
+  updateNote,
+  updateReading,
 } from './model.js';
 import {
   AddCommentaryModal,
@@ -22,10 +30,7 @@ import {
   AddPassageModal,
   AddReadingModal,
   BatchImportModal,
-  EditCommentaryModal,
-  EditNoteModal,
   EditPassageMetaModal,
-  EditReadingModal,
   confirmAction,
 } from './modals.js';
 import { ExportDatabaseModal, ImportDatabaseModal } from './database-modals.js';
@@ -38,6 +43,7 @@ import {
 import {
   actionButton,
   appendHighlighted,
+  appendStyledText,
   clear,
   copyTextToClipboard,
   excerpt,
@@ -45,6 +51,59 @@ import {
   icon,
   iconButton,
 } from './ui.js';
+import { createRichEditor } from './rich-editor.js';
+
+/** 进入原地编辑前把文本与样式对齐到 textarea 使用的换行（\n）。 */
+function editorStateFrom(rawText, rawMarks) {
+  const raw = String(rawText ?? '');
+  const normalized = raw.replace(/\r\n?/g, '\n');
+  const safeMarks = normalizeMarks(rawMarks, raw);
+  return {
+    text: normalized,
+    marks: normalized === raw ? safeMarks : adjustMarksForEdit(safeMarks, raw, normalized),
+  };
+}
+
+function inlineInput(ariaLabel, value, options = {}) {
+  const { type = 'text', placeholder = '', list = '' } = options;
+  const input = h('input', {
+    cls: 'yd-input',
+    attrs: {
+      type,
+      placeholder: placeholder || undefined,
+      list: list || undefined,
+      'aria-label': ariaLabel,
+      autocomplete: 'off',
+      spellcheck: 'false',
+    },
+  });
+  input.value = value ?? '';
+  return input;
+}
+
+function editorField(label, control, options = {}) {
+  const { required = false, cls = [] } = options;
+  return h(
+    'label',
+    { cls: ['yd-editor-field', ...cls] },
+    h(
+      'span',
+      { cls: 'yd-editor-label' },
+      label,
+      required ? h('span', { cls: 'yd-editor-required', text: ' *', attrs: { 'aria-hidden': 'true' } }) : null,
+    ),
+    control,
+  );
+}
+
+function richEditorField(label, control) {
+  return h(
+    'div',
+    { cls: 'yd-editor-field is-rich' },
+    h('span', { cls: 'yd-editor-label', text: label }),
+    control,
+  );
+}
 
 const SCOPE_TITLES = {
   all: '检索全部：原典 + 注（含出处：人名、书名、出版社、出版时间、页码）+ 按（含日期、主题）；结果保留整张句卡',
@@ -64,6 +123,7 @@ export class WorkbenchView extends ItemView {
     this.state = defaultState();
     this.lastResult = null;
     this.root = null;
+    this.editing = null;
   }
 
   getViewType() {
@@ -98,6 +158,7 @@ export class WorkbenchView extends ItemView {
   }
 
   async onClose() {
+    this.editing = null;
     this.root = null;
     this.contentEl.removeClass('yd-view');
     this.contentEl.empty();
@@ -588,7 +649,9 @@ export class WorkbenchView extends ItemView {
           h('span', { cls: 'yd-context-edition', text: editionName }),
         ),
       );
-      ctx.appendChild(h('p', { cls: 'yd-context-text', text: contextReading.text }));
+      const contextText = h('p', { cls: 'yd-context-text' });
+      appendStyledText(contextText, contextReading.text, contextReading.marks, null);
+      ctx.appendChild(contextText);
       body.appendChild(ctx);
     }
     if (readings.length > 0) {
@@ -603,6 +666,13 @@ export class WorkbenchView extends ItemView {
   }
 
   buildReading(passage, reading, terms) {
+    if (this.isEditingItem('reading', reading.id)) {
+      return h(
+        'div',
+        { cls: 'yd-reading is-editing', dataset: { readingId: reading.id } },
+        this.buildReadingEditor(passage, reading),
+      );
+    }
     const edition = reading.edition || getEdition(this.data, reading.editionId);
     const meta = h(
       'div',
@@ -629,7 +699,7 @@ export class WorkbenchView extends ItemView {
       ),
     );
     const textEl = h('p', { cls: 'yd-original-text' });
-    appendHighlighted(textEl, reading.text, terms);
+    appendStyledText(textEl, reading.text, reading.marks, terms);
     return h('div', { cls: 'yd-reading', dataset: { readingId: reading.id } }, meta, textEl);
   }
 
@@ -644,6 +714,16 @@ export class WorkbenchView extends ItemView {
       ),
     );
     for (const commentary of commentaries) {
+      if (this.isEditingItem('commentary', commentary.id)) {
+        section.appendChild(
+          h(
+            'div',
+            { cls: 'yd-commentary is-editing', dataset: { commentaryId: commentary.id } },
+            this.buildCommentaryEditor(commentary),
+          ),
+        );
+        continue;
+      }
       const authorEl = h('span', { cls: 'yd-author' });
       appendHighlighted(authorEl, commentary.author, terms);
       const sourceEl = h('span', { cls: 'yd-source' });
@@ -701,7 +781,7 @@ export class WorkbenchView extends ItemView {
         ),
       );
       const body = h('div', { cls: 'yd-commentary-text' });
-      appendHighlighted(body, commentary.content, terms);
+      appendStyledText(body, commentary.content, commentary.marks, terms);
       section.appendChild(h('div', { cls: 'yd-commentary', dataset: { commentaryId: commentary.id } }, head, body));
     }
     return section;
@@ -718,6 +798,16 @@ export class WorkbenchView extends ItemView {
       ),
     );
     for (const note of notes) {
+      if (this.isEditingItem('note', note.id)) {
+        section.appendChild(
+          h(
+            'div',
+            { cls: 'yd-note is-editing', dataset: { noteId: note.id } },
+            this.buildNoteEditor(note),
+          ),
+        );
+        continue;
+      }
       const dateValue = h('span', { cls: 'yd-note-date' });
       appendHighlighted(dateValue, note.date, terms);
       const meta = h(
@@ -753,10 +843,394 @@ export class WorkbenchView extends ItemView {
         ),
       );
       const body = h('div', { cls: 'yd-note-text' });
-      appendHighlighted(body, note.content, terms);
+      appendStyledText(body, note.content, note.marks, terms);
       section.appendChild(h('div', { cls: 'yd-note', dataset: { noteId: note.id } }, head, body));
     }
     return section;
+  }
+
+  /* ---------------------------- 原地编辑 ---------------------------- */
+
+  isEditingItem(kind, itemId) {
+    return Boolean(this.editing && this.editing.kind === kind && this.editing.itemId === itemId);
+  }
+
+  bindDraftField(control, key) {
+    control.addEventListener('input', () => {
+      if (!this.editing) return;
+      this.editing.draft[key] = control.value;
+      this.setEditingError('');
+    });
+    return control;
+  }
+
+  updateDraft(patch) {
+    if (!this.editing) return;
+    Object.assign(this.editing.draft, patch);
+    if (this.editing.error) this.setEditingError('');
+  }
+
+  buildEditorActions() {
+    const cancel = h('button', {
+      cls: 'yd-btn yd-inline-btn is-secondary',
+      text: '取消',
+      attrs: { type: 'button', 'data-action': 'cancel-edit', title: '放弃修改（Esc）' },
+    });
+    const save = h('button', {
+      cls: 'yd-btn yd-inline-btn is-primary',
+      text: '保存修改',
+      attrs: { type: 'button', 'data-action': 'save-edit', 'data-role': 'save-edit', title: '保存修改（Ctrl+Enter）' },
+    });
+    cancel.addEventListener('click', () => this.cancelEdit());
+    save.addEventListener('click', () => { void this.saveEdit(); });
+    return h('div', { cls: 'yd-editor-actions' }, cancel, save);
+  }
+
+  wrapInlineEditor({ kind, id, extraCls = [], kicker, topNote = '', fields = [] }) {
+    const editing = this.editing;
+    const errorEl = h('div', {
+      cls: ['yd-form-error', 'yd-inline-error', editing?.error && 'is-visible'],
+      text: editing?.error || '',
+      attrs: { role: 'alert', 'data-role': 'edit-error' },
+    });
+    const el = h(
+      'div',
+      { cls: ['yd-inline-editor', ...extraCls], dataset: { editor: kind, itemId: id } },
+      h(
+        'div',
+        { cls: 'yd-editor-top' },
+        h('span', { cls: 'yd-editor-kicker', text: kicker }),
+        topNote ? h('span', { cls: 'yd-editor-topnote', text: topNote }) : null,
+      ),
+      ...fields,
+      errorEl,
+      this.buildEditorActions(),
+    );
+    el.addEventListener('keydown', (event) => {
+      if (event.isComposing) return;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        this.cancelEdit();
+      } else if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+        event.preventDefault();
+        void this.saveEdit();
+      }
+    });
+    return el;
+  }
+
+  buildReadingEditor(passage, reading) {
+    const draft = this.editing.draft;
+    const nameInput = this.bindDraftField(
+      inlineInput('版本名称', draft.editionName, { placeholder: '如：王弼本、帛书本' }),
+      'editionName',
+    );
+    const citationInput = this.bindDraftField(
+      inlineInput('版本出处', draft.editionCitation, { placeholder: '如：中华书局，2011（可留空）' }),
+      'editionCitation',
+    );
+    const rich = createRichEditor({
+      text: draft.text,
+      marks: draft.marks,
+      variant: 'original',
+      ariaLabel: '原典原文',
+      placeholder: '输入这一版本的原典原文…',
+      onChange: ({ text, marks }) => this.updateDraft({ text, marks }),
+    });
+    return this.wrapInlineEditor({
+      kind: 'reading',
+      id: reading.id,
+      extraCls: ['is-reading'],
+      kicker: '编辑原典',
+      topNote: `版本属于《${passage.work}》：名称与出处的改动会同步到使用该版本的所有句子`,
+      fields: [
+        h(
+          'div',
+          { cls: 'yd-editor-grid is-two' },
+          editorField('版本名称', nameInput, { required: true }),
+          editorField('版本出处', citationInput),
+        ),
+        richEditorField('原文', rich.el),
+      ],
+    });
+  }
+
+  buildCommentaryEditor(commentary) {
+    const draft = this.editing.draft;
+    const authorInput = this.bindDraftField(inlineInput('注者人名', draft.author, { placeholder: '如：王弼、朱熹' }), 'author');
+    const bookInput = this.bindDraftField(inlineInput('书名', draft.book, { placeholder: '如：老子道德经注' }), 'book');
+    const publisherInput = this.bindDraftField(inlineInput('出版社', draft.publisher, { placeholder: '如：中华书局' }), 'publisher');
+    const yearInput = this.bindDraftField(inlineInput('出版时间（年）', draft.year, { placeholder: '如：2011' }), 'year');
+    const pageInput = this.bindDraftField(inlineInput('页码', draft.page, { placeholder: '如：12 或 12–13' }), 'page');
+    const rich = createRichEditor({
+      text: draft.text,
+      marks: draft.marks,
+      variant: 'commentary',
+      ariaLabel: '注文',
+      placeholder: '录入注文原文…',
+      onChange: ({ text, marks }) => this.updateDraft({ text, marks }),
+    });
+    return this.wrapInlineEditor({
+      kind: 'commentary',
+      id: commentary.id,
+      extraCls: ['is-commentary'],
+      kicker: '编辑注',
+      fields: [
+        h(
+          'div',
+          { cls: 'yd-editor-grid is-three' },
+          editorField('注者（人名）', authorInput, { required: true }),
+          editorField('书名', bookInput),
+          editorField('出版社', publisherInput),
+        ),
+        h(
+          'div',
+          { cls: 'yd-editor-grid is-two' },
+          editorField('出版时间（年）', yearInput),
+          editorField('页码', pageInput),
+        ),
+        richEditorField('注文', rich.el),
+      ],
+    });
+  }
+
+  buildNoteEditor(note) {
+    const draft = this.editing.draft;
+    const themeListId = `yd-editor-themes-${uid('l')}`;
+    const dateInput = this.bindDraftField(inlineInput('日期', draft.date, { type: 'date' }), 'date');
+    const themeInput = this.bindDraftField(
+      inlineInput('项目主题', draft.theme, { placeholder: '如：性自命出、心性论', list: themeListId }),
+      'theme',
+    );
+    const themeList = h('datalist', { attrs: { id: themeListId } });
+    for (const theme of getThemes(this.data)) themeList.appendChild(h('option', { attrs: { value: theme } }));
+    const rich = createRichEditor({
+      text: draft.text,
+      marks: draft.marks,
+      variant: 'note',
+      ariaLabel: '按文',
+      placeholder: '写下自己的理解、疑问、联想或待查线索…',
+      onChange: ({ text, marks }) => this.updateDraft({ text, marks }),
+    });
+    return this.wrapInlineEditor({
+      kind: 'note',
+      id: note.id,
+      extraCls: ['is-note'],
+      kicker: '编辑按',
+      fields: [
+        richEditorField('按文', rich.el),
+        h(
+          'div',
+          { cls: 'yd-editor-grid is-two' },
+          editorField('日期', dateInput, { required: true }),
+          editorField('项目主题', themeInput),
+        ),
+        themeList,
+      ],
+    });
+  }
+
+  startEdit(kind, passageId, itemId) {
+    const data = this.data;
+    if (this.editing) {
+      if (this.editing.kind === kind && this.editing.itemId === itemId) {
+        this.focusActiveEditor();
+        return;
+      }
+      if (this.isEditDirty()) {
+        new Notice('请先保存或取消当前正在编辑的内容');
+        this.focusActiveEditor();
+        return;
+      }
+      this.editing = null;
+    }
+
+    let draft;
+    let resolvedPassageId = passageId;
+    if (kind === 'reading') {
+      const passage = getPassage(data, passageId);
+      const reading = passage?.readings.find((item) => item.id === itemId);
+      if (!passage || !reading) return;
+      const edition = getEdition(data, reading.editionId);
+      draft = {
+        ...editorStateFrom(reading.text, reading.marks),
+        editionName: edition?.name || '',
+        editionCitation: edition?.citation || '',
+      };
+    } else if (kind === 'commentary') {
+      const commentary = data.commentaries.find((item) => item.id === itemId);
+      if (!commentary) return;
+      resolvedPassageId = commentary.passageId;
+      draft = {
+        ...editorStateFrom(commentary.content, commentary.marks),
+        author: commentary.author || '',
+        book: commentary.book || '',
+        publisher: commentary.publisher || '',
+        year: commentary.year || '',
+        page: commentary.page || '',
+      };
+    } else if (kind === 'note') {
+      const note = data.notes.find((item) => item.id === itemId);
+      if (!note) return;
+      resolvedPassageId = note.passageId;
+      draft = {
+        ...editorStateFrom(note.content, note.marks),
+        date: note.date || '',
+        theme: note.theme || '',
+      };
+    } else {
+      return;
+    }
+
+    this.editing = {
+      kind,
+      passageId: resolvedPassageId,
+      itemId,
+      draft,
+      original: JSON.stringify(draft),
+      error: '',
+      submitting: false,
+    };
+    this.refreshResults();
+    this.focusActiveEditor();
+  }
+
+  isEditDirty() {
+    if (!this.editing) return false;
+    return JSON.stringify(this.editing.draft) !== this.editing.original;
+  }
+
+  focusActiveEditor() {
+    if (!this.editing || !this.resultsEl) return;
+    const wrapper = this.resultsEl.querySelector('.yd-inline-editor');
+    if (!wrapper) return;
+    const input = wrapper.querySelector('.yd-rich-input');
+    if (input) {
+      try {
+        input.focus({ preventScroll: true });
+      } catch {
+        input.focus();
+      }
+      const end = input.value.length;
+      try {
+        input.setSelectionRange(end, end);
+      } catch {
+        // 某些环境不支持在失焦时设选区，忽略即可
+      }
+    }
+    if (typeof wrapper.scrollIntoView === 'function') wrapper.scrollIntoView({ block: 'nearest' });
+    this.keepEditorBelowStickyBar(wrapper);
+  }
+
+  /** 搜索与筛选栏是吸顶的：编辑器滚到可见位置后，若顶部被吸顶栏盖住，就再往下让出这段高度。 */
+  keepEditorBelowStickyBar(wrapper) {
+    const topBar = this.topEl;
+    if (!wrapper || !topBar) return;
+    const overlap = topBar.getBoundingClientRect().bottom + 10 - wrapper.getBoundingClientRect().top;
+    if (overlap <= 0) return;
+    let scroller = wrapper.parentElement;
+    while (scroller && scroller !== document.body) {
+      const style = window.getComputedStyle(scroller);
+      if (/(auto|scroll)/.test(style.overflowY) && scroller.scrollHeight > scroller.clientHeight + 1) break;
+      scroller = scroller.parentElement;
+    }
+    if (scroller && scroller !== document.body) {
+      // 向下滚会让内容往上跑，所以要让被吸顶栏盖住的编辑器重新露出来，需要往回（向上）滚。
+      scroller.scrollTop = Math.max(0, scroller.scrollTop - overlap);
+    } else if (typeof window.scrollBy === 'function') {
+      window.scrollBy(0, -overlap);
+    }
+  }
+
+  setEditingError(message) {
+    if (this.editing) this.editing.error = message || '';
+    const el = this.resultsEl?.querySelector('.yd-inline-editor .yd-inline-error');
+    if (el) {
+      el.textContent = message || '';
+      el.classList.toggle('is-visible', Boolean(message));
+    }
+  }
+
+  setEditorBusy(busy) {
+    const wrapper = this.resultsEl?.querySelector('.yd-inline-editor');
+    if (!wrapper) return;
+    wrapper.classList.toggle('is-submitting', Boolean(busy));
+    wrapper.querySelectorAll('input, textarea, button').forEach((el) => {
+      el.disabled = Boolean(busy);
+    });
+  }
+
+  cancelEdit() {
+    if (!this.editing || this.editing.submitting) return;
+    this.editing = null;
+    this.refreshResults();
+  }
+
+  async saveEdit() {
+    const editing = this.editing;
+    if (!editing || editing.submitting) return;
+    const { draft } = editing;
+    editing.submitting = true;
+    this.setEditorBusy(true);
+
+    let mutator;
+    let payload;
+    let successMessage;
+    if (editing.kind === 'reading') {
+      mutator = (data) => updateReading(data, {
+        passageId: editing.passageId,
+        readingId: editing.itemId,
+        text: draft.text,
+        marks: draft.marks,
+        editionName: draft.editionName,
+        editionCitation: draft.editionCitation,
+      });
+      payload = { type: 'reading', passageId: editing.passageId };
+      successMessage = '原文与版本信息已更新';
+    } else if (editing.kind === 'commentary') {
+      mutator = (data) => updateCommentary(data, {
+        id: editing.itemId,
+        author: draft.author,
+        book: draft.book,
+        publisher: draft.publisher,
+        year: draft.year,
+        page: draft.page,
+        content: draft.text,
+        marks: draft.marks,
+      });
+      payload = { type: 'commentary', passageId: editing.passageId, commentaryId: editing.itemId };
+      successMessage = '注已更新';
+    } else if (editing.kind === 'note') {
+      mutator = (data) => updateNote(data, {
+        id: editing.itemId,
+        content: draft.text,
+        marks: draft.marks,
+        date: draft.date,
+        theme: draft.theme,
+      });
+      payload = { type: 'note', passageId: editing.passageId, noteId: editing.itemId, theme: trimStr(draft.theme) };
+      successMessage = '按已更新';
+    } else {
+      editing.submitting = false;
+      this.setEditorBusy(false);
+      return;
+    }
+
+    // 先退出编辑态，保存成功后 commit 里的 refreshViews 才会按展示态重绘。
+    this.editing = null;
+    try {
+      await this.plugin.commit(mutator);
+      new Notice(successMessage);
+      this.afterSaved(payload);
+    } catch (error) {
+      // 保存失败：恢复编辑态，保留未保存的输入，在编辑区里显示原因。
+      this.editing = editing;
+      editing.submitting = false;
+      this.refreshResults();
+      this.setEditingError(error?.message || String(error));
+      this.focusActiveEditor();
+    }
   }
 
   renderEmptyOnboarding() {
@@ -943,31 +1417,9 @@ export class WorkbenchView extends ItemView {
     }).open();
   }
 
-  openEditReading(passageId, readingId) {
-    new EditReadingModal(this.app, this.plugin, {
-      passageId,
-      readingId,
-      onSaved: (payload) => this.afterSaved(payload),
-    }).open();
-  }
-
   openEditPassageMeta(passageId) {
     new EditPassageMetaModal(this.app, this.plugin, {
       passageId,
-      onSaved: (payload) => this.afterSaved(payload),
-    }).open();
-  }
-
-  openEditCommentary(commentaryId) {
-    new EditCommentaryModal(this.app, this.plugin, {
-      commentaryId,
-      onSaved: (payload) => this.afterSaved(payload),
-    }).open();
-  }
-
-  openEditNote(noteId) {
-    new EditNoteModal(this.app, this.plugin, {
-      noteId,
       onSaved: (payload) => this.afterSaved(payload),
     }).open();
   }
@@ -1143,7 +1595,7 @@ export class WorkbenchView extends ItemView {
         this.openAddReading(dataset.passageId);
         break;
       case 'edit-reading':
-        this.openEditReading(dataset.passageId, dataset.readingId);
+        this.startEdit('reading', dataset.passageId, dataset.readingId);
         break;
       case 'delete-reading':
         this.confirmDeleteReading(dataset.passageId, dataset.readingId);
@@ -1158,7 +1610,10 @@ export class WorkbenchView extends ItemView {
         this.openAddCommentary(dataset.passageId);
         break;
       case 'edit-commentary':
-        this.openEditCommentary(dataset.commentaryId);
+        {
+          const commentary = this.data.commentaries.find((item) => item.id === dataset.commentaryId);
+          if (commentary) this.startEdit('commentary', commentary.passageId, commentary.id);
+        }
         break;
       case 'delete-commentary':
         this.confirmDeleteCommentary(dataset.commentaryId);
@@ -1167,7 +1622,10 @@ export class WorkbenchView extends ItemView {
         this.openAddNote(dataset.passageId);
         break;
       case 'edit-note':
-        this.openEditNote(dataset.noteId);
+        {
+          const note = this.data.notes.find((item) => item.id === dataset.noteId);
+          if (note) this.startEdit('note', note.passageId, note.id);
+        }
         break;
       case 'delete-note':
         this.confirmDeleteNote(dataset.noteId);

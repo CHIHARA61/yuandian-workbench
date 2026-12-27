@@ -23,6 +23,11 @@
   --yd-on-accent: #fffaf4;
   --yd-highlight-bg: #f3d494;
   --yd-highlight-color: #2d2418;
+  --yd-mark-wavy: #b2513a;
+  --yd-mark-box: rgba(74, 56, 38, 0.62);
+  --yd-mark-yellow: #ffe79c;
+  --yd-mark-green: #c3ebd0;
+  --yd-mark-selection: rgba(159, 75, 53, 0.24);
   --yd-danger: #a23c32;
   --yd-danger-btn: #a23c32;
   --yd-danger-soft: rgba(162, 60, 50, 0.08);
@@ -40,6 +45,11 @@
   --yd-on-accent: #241815;
   --yd-highlight-bg: rgba(228, 175, 96, 0.27);
   --yd-highlight-color: var(--yd-text);
+  --yd-mark-wavy: #e9a58d;
+  --yd-mark-box: rgba(232, 224, 210, 0.62);
+  --yd-mark-yellow: rgba(228, 175, 96, 0.34);
+  --yd-mark-green: rgba(104, 185, 135, 0.32);
+  --yd-mark-selection: rgba(210, 143, 116, 0.32);
   --yd-danger: #e18a7d;
   --yd-danger-btn: #9d3c31;
   --yd-danger-soft: rgba(225, 138, 125, 0.11);
@@ -808,6 +818,7 @@
   font-family: var(--yd-ui);
   font-size: 14px;
   line-height: 1.86;
+  letter-spacing: 0.03em;
   text-align: justify;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -883,6 +894,7 @@
   font-family: var(--yd-ui);
   font-size: 14.5px;
   line-height: 1.88;
+  letter-spacing: 0.03em;
   text-align: justify;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -897,6 +909,460 @@
   color: var(--yd-highlight-color);
   font-weight: inherit;
   box-shadow: none;
+}
+
+/* --------------------------- 文本样式与原地编辑 --------------------------- */
+
+/* 样式只改绘制，不改字宽、字重、内边距或边框宽度，保证编辑层与文字宽度一致、换行不跳动。 */
+.yd-workbench .yd-text-mark {
+  border-radius: 2px;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+.yd-workbench .yd-mark-underline {
+  text-decoration-line: underline;
+  text-decoration-thickness: 1.4px;
+  text-decoration-color: color-mix(in srgb, currentColor 82%, var(--yd-accent));
+  text-underline-offset: 0.18em;
+}
+
+.yd-workbench .yd-mark-wavy {
+  text-decoration-line: underline;
+  text-decoration-style: wavy;
+  text-decoration-thickness: 1.2px;
+  text-decoration-color: var(--yd-mark-wavy);
+  text-underline-offset: 0.2em;
+}
+
+.yd-workbench .yd-mark-emphasis {
+  -webkit-text-emphasis: filled circle;
+  text-emphasis: filled circle;
+  -webkit-text-emphasis-position: under right;
+  text-emphasis-position: under right;
+  -webkit-text-emphasis-color: var(--yd-accent);
+  text-emphasis-color: var(--yd-accent);
+}
+
+.yd-workbench .yd-mark-box {
+  box-shadow: inset 0 0 0 1px var(--yd-mark-box);
+  border-radius: 3px;
+}
+
+.yd-workbench .yd-mark-bold {
+  -webkit-text-stroke: 0.045em currentColor;
+}
+
+.yd-workbench .yd-mark-italic {
+  font-style: italic;
+  font-style: oblique 12deg;
+}
+
+.yd-workbench .yd-mark-highlight-yellow {
+  background-color: var(--yd-mark-yellow);
+}
+
+.yd-workbench .yd-mark-highlight-green {
+  background-color: var(--yd-mark-green);
+}
+
+.yd-workbench .yd-reading.is-editing,
+.yd-workbench .yd-commentary.is-editing,
+.yd-workbench .yd-note.is-editing {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.yd-workbench .yd-reading.is-editing {
+  padding-top: 10px;
+}
+
+.yd-inline-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 3px 0 2px;
+  padding: 12px 13px 12px;
+  border: 1px solid color-mix(in srgb, var(--yd-accent) 40%, var(--yd-border));
+  border-left: 3px solid var(--yd-accent);
+  border-radius: 4px 10px 10px 4px;
+  background: color-mix(in srgb, var(--yd-bg) 62%, var(--yd-surface));
+  box-shadow: var(--yd-shadow);
+  color: var(--yd-text);
+}
+
+.yd-editor-top {
+  display: flex;
+  align-items: baseline;
+  gap: 5px 10px;
+  flex-wrap: wrap;
+}
+
+.yd-editor-kicker {
+  color: var(--yd-accent-text);
+  font-family: var(--yd-ui);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.5;
+  letter-spacing: 0.08em;
+}
+
+.yd-editor-topnote {
+  color: var(--yd-faint);
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+
+.yd-editor-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 9px 12px;
+  align-items: start;
+}
+
+.yd-editor-grid.is-three {
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1.3fr) minmax(0, 0.8fr);
+}
+
+.yd-editor-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  margin: 0;
+  cursor: text;
+}
+
+.yd-editor-label {
+  display: block;
+  color: var(--yd-text);
+  font-family: var(--yd-ui);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.5;
+  letter-spacing: 0.02em;
+  cursor: default;
+}
+
+.yd-editor-required {
+  color: var(--yd-accent-text);
+}
+
+.yd-workbench .yd-inline-editor input.yd-input {
+  width: 100%;
+  height: 34px;
+  margin: 0;
+  padding: 0 10px;
+  border: 1px solid var(--yd-border-strong);
+  border-radius: 7px;
+  background-color: var(--yd-bg);
+  color: var(--yd-text);
+  font-family: var(--yd-ui);
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.5;
+  box-shadow: none;
+  outline: none;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.yd-workbench .yd-inline-editor input.yd-input::placeholder {
+  color: var(--yd-faint);
+  opacity: 1;
+}
+
+.yd-workbench .yd-inline-editor input.yd-input:focus {
+  border-color: var(--yd-accent);
+  box-shadow: 0 0 0 2.5px var(--yd-accent-soft);
+  outline: none;
+}
+
+.yd-workbench .yd-inline-editor input.yd-input:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.yd-rich-editor {
+  --yd-editor-font: var(--yd-ui);
+  --yd-editor-size: 14px;
+  --yd-editor-weight: 400;
+  --yd-editor-line: 1.86;
+  --yd-editor-letter: 0.01em;
+  --yd-editor-pad-y: 9px;
+  --yd-editor-pad-x: 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.yd-rich-editor.is-original {
+  --yd-editor-font: var(--yd-serif);
+  --yd-editor-size: 18.5px;
+  --yd-editor-weight: 500;
+  --yd-editor-line: 1.95;
+  --yd-editor-letter: 0.015em;
+  --yd-editor-pad-y: 10px;
+  --yd-editor-pad-x: 12px;
+}
+
+.yd-rich-editor.is-commentary {
+  --yd-editor-font: var(--yd-ui);
+  --yd-editor-size: 14px;
+  --yd-editor-weight: 400;
+  --yd-editor-line: 1.86;
+  --yd-editor-letter: 0.03em;
+  --yd-editor-pad-y: 9px;
+  --yd-editor-pad-x: 11px;
+}
+
+.yd-rich-editor.is-note {
+  --yd-editor-font: var(--yd-ui);
+  --yd-editor-size: 14.5px;
+  --yd-editor-weight: 400;
+  --yd-editor-line: 1.88;
+  --yd-editor-letter: 0.03em;
+  --yd-editor-pad-y: 9px;
+  --yd-editor-pad-x: 11px;
+}
+
+.yd-mark-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  min-height: 32px;
+}
+
+.yd-mark-toolbar-caption {
+  margin-right: 3px;
+  color: var(--yd-faint);
+  font-size: 11px;
+  line-height: 1.5;
+  letter-spacing: 0.1em;
+}
+
+.yd-mark-toolbar-sep {
+  width: 1px;
+  height: 17px;
+  margin: 0 3px;
+  background: var(--yd-border);
+}
+
+.yd-workbench button.yd-btn.yd-mark-btn {
+  height: 27px;
+  padding: 0 8px;
+  border: 1px solid var(--yd-border-soft);
+  border-radius: 6px;
+  background: var(--yd-bg);
+  color: var(--yd-muted);
+  font-size: 12px;
+  font-weight: 500;
+  gap: 5px;
+}
+
+.yd-workbench button.yd-btn.yd-mark-btn:hover {
+  border-color: var(--yd-border-strong);
+  background: var(--yd-surface);
+  color: var(--yd-text);
+}
+
+.yd-workbench button.yd-btn.yd-mark-btn.is-active {
+  border-color: color-mix(in srgb, var(--yd-accent) 55%, var(--yd-border));
+  background: var(--yd-accent-soft);
+  color: var(--yd-accent-text);
+}
+
+.yd-tb-sample {
+  line-height: 1.25;
+}
+
+.yd-tb-sample.is-underline {
+  text-decoration: underline;
+  text-decoration-thickness: 1.3px;
+  text-underline-offset: 0.18em;
+}
+
+.yd-tb-sample.is-wavy {
+  text-decoration: underline wavy var(--yd-mark-wavy);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.2em;
+}
+
+.yd-tb-sample.is-box {
+  padding: 0 3px;
+  border-radius: 3px;
+  box-shadow: inset 0 0 0 1px var(--yd-mark-box);
+}
+
+.yd-tb-sample.is-emphasis {
+  line-height: 1.7;
+  -webkit-text-emphasis: filled circle;
+  text-emphasis: filled circle;
+  -webkit-text-emphasis-position: under right;
+  text-emphasis-position: under right;
+  -webkit-text-emphasis-color: var(--yd-accent);
+  text-emphasis-color: var(--yd-accent);
+}
+
+.yd-tb-sample.is-bold {
+  font-weight: 700;
+}
+
+.yd-tb-sample.is-italic {
+  font-style: italic;
+  font-style: oblique 12deg;
+}
+
+.yd-swatch {
+  display: inline-block;
+  width: 11px;
+  height: 11px;
+  border: 1px solid color-mix(in srgb, var(--yd-text) 18%, transparent);
+  border-radius: 3px;
+}
+
+.yd-swatch.is-yellow {
+  background: var(--yd-mark-yellow);
+}
+
+.yd-swatch.is-green {
+  background: var(--yd-mark-green);
+}
+
+.yd-rich-field {
+  position: relative;
+  display: grid;
+  overflow: hidden;
+  border: 1px solid var(--yd-border-strong);
+  border-radius: 8px;
+  background: var(--yd-bg);
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.yd-rich-field:focus-within {
+  border-color: var(--yd-accent);
+  box-shadow: 0 0 0 2.5px var(--yd-accent-soft);
+}
+
+.yd-rich-backdrop,
+.yd-workbench textarea.yd-rich-input {
+  grid-area: 1 / 1;
+  box-sizing: border-box;
+  display: block;
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: var(--yd-editor-pad-y) var(--yd-editor-pad-x);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--yd-text);
+  font-family: var(--yd-editor-font);
+  font-size: var(--yd-editor-size);
+  font-weight: var(--yd-editor-weight);
+  font-style: normal;
+  line-height: var(--yd-editor-line);
+  letter-spacing: var(--yd-editor-letter);
+  text-align: left;
+  text-transform: none;
+  text-indent: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: normal;
+  box-shadow: none;
+  outline: none;
+  appearance: none;
+  -webkit-appearance: none;
+}
+
+.yd-rich-backdrop {
+  position: relative;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.yd-workbench textarea.yd-rich-input {
+  position: relative;
+  z-index: 1;
+  align-self: stretch;
+  height: 100%;
+  min-height: 100%;
+  resize: none;
+  overflow: hidden;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  caret-color: var(--yd-text);
+  opacity: 1;
+}
+
+.yd-workbench textarea.yd-rich-input::selection {
+  background: var(--yd-mark-selection);
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+}
+
+.yd-rich-placeholder {
+  color: var(--yd-faint);
+}
+
+.yd-editor-hint {
+  color: var(--yd-faint);
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+
+.yd-editor-hint.is-warn {
+  color: var(--yd-accent-text);
+}
+
+.yd-inline-error {
+  margin-top: 0;
+}
+
+.yd-editor-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 1px;
+}
+
+.yd-workbench button.yd-btn.yd-inline-btn {
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 8px;
+  font-size: 12.5px;
+}
+
+.yd-workbench button.yd-btn.yd-inline-btn.is-secondary {
+  border-color: var(--yd-border-strong);
+  background: transparent;
+  color: var(--yd-text);
+}
+
+.yd-workbench button.yd-btn.yd-inline-btn.is-secondary:hover {
+  background: color-mix(in srgb, var(--yd-text) 6%, transparent);
+  color: var(--yd-text);
+}
+
+.yd-workbench button.yd-btn.yd-inline-btn.is-primary {
+  border-color: var(--yd-accent);
+  background: var(--yd-accent);
+  color: var(--yd-on-accent);
+  font-weight: 650;
+}
+
+.yd-workbench button.yd-btn.yd-inline-btn.is-primary:hover {
+  border-color: var(--yd-accent-hover);
+  background: var(--yd-accent-hover);
+  color: var(--yd-on-accent);
 }
 
 /* ---------------------------------- 按钮 ---------------------------------- */
@@ -1913,6 +2379,20 @@
   .yd-field-row.is-three,
   .yd-field-row.is-merge {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .yd-editor-grid,
+  .yd-editor-grid.is-three {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .yd-inline-editor {
+    padding: 11px 11px 11px;
+  }
+
+  .yd-rich-editor.is-original {
+    --yd-editor-size: 17.5px;
+    --yd-editor-line: 1.9;
   }
 
   .yd-field.yd-field-check {

@@ -9,6 +9,7 @@ import {
   trimStr,
   uid,
 } from './model.js';
+import { cloneMarks, marksKey } from './marks.js';
 
 export const DATABASE_EXPORT_FORMAT = 'yuandian-workbench-database';
 export const DATABASE_FORMAT_VERSION = 1;
@@ -221,7 +222,7 @@ export function buildExportPayload(data, scopeInput = {}, options = {}) {
     format: DATABASE_EXPORT_FORMAT,
     formatVersion: DATABASE_FORMAT_VERSION,
     exportedAt: now.toISOString(),
-    source: { pluginId: 'yuandian-workbench', pluginVersion: trimStr(options.pluginVersion) || '1.2.0' },
+    source: { pluginId: 'yuandian-workbench', pluginVersion: trimStr(options.pluginVersion) || '1.4.0' },
     includes: { commentaries: includeCommentaries, notes: includeNotes },
     scope,
     counts: summarizeData(exportData),
@@ -446,7 +447,7 @@ export function applyDatabaseImport(currentData, incomingData, mode = 'merge', o
       for (const reading of incomingPassage.readings) {
         const editionId = editionIdMap.get(reading.editionId);
         if (!editionId) continue;
-        target.readings.push({ id: uid('r'), editionId, text: reading.text });
+        target.readings.push({ id: uid('r'), editionId, text: reading.text, marks: cloneMarks(reading.marks) });
         summary.added.readings += 1;
       }
       currentData.passages.push(target);
@@ -468,7 +469,7 @@ export function applyDatabaseImport(currentData, incomingData, mode = 'merge', o
           summary.skipped.readings += 1;
           continue;
         }
-        target.readings.push({ id: uid('r'), editionId, text: reading.text });
+        target.readings.push({ id: uid('r'), editionId, text: reading.text, marks: cloneMarks(reading.marks) });
         summary.added.readings += 1;
         changed = true;
       }
@@ -497,6 +498,7 @@ export function applyDatabaseImport(currentData, incomingData, mode = 'merge', o
       commentary.year || '',
       commentary.page || '',
       commentary.content,
+      marksKey(commentary.marks, commentary.content),
     ].join('\u0000')
   )));
   for (const incomingCommentary of incomingData.commentaries) {
@@ -510,6 +512,7 @@ export function applyDatabaseImport(currentData, incomingData, mode = 'merge', o
       incomingCommentary.year || '',
       incomingCommentary.page || '',
       incomingCommentary.content,
+      marksKey(incomingCommentary.marks, incomingCommentary.content),
     ].join('\u0000');
     if (commentaryKeys.has(key)) {
       summary.skipped.commentaries += 1;
@@ -524,6 +527,7 @@ export function applyDatabaseImport(currentData, incomingData, mode = 'merge', o
       year: incomingCommentary.year || '',
       page: incomingCommentary.page || '',
       content: incomingCommentary.content,
+      marks: cloneMarks(incomingCommentary.marks),
       createdAt: incomingCommentary.createdAt || now,
       updatedAt: now,
     });
@@ -533,12 +537,18 @@ export function applyDatabaseImport(currentData, incomingData, mode = 'merge', o
   }
 
   const noteKeys = new Set(currentData.notes.map((note) => (
-    [note.passageId, note.content, note.date || '', note.theme || ''].join('\u0000')
+    [note.passageId, note.content, note.date || '', note.theme || '', marksKey(note.marks, note.content)].join('\u0000')
   )));
   for (const incomingNote of incomingData.notes) {
     const targetPassageId = passageIdMap.get(incomingNote.passageId);
     if (!targetPassageId) continue;
-    const key = [targetPassageId, incomingNote.content, incomingNote.date || '', incomingNote.theme || ''].join('\u0000');
+    const key = [
+      targetPassageId,
+      incomingNote.content,
+      incomingNote.date || '',
+      incomingNote.theme || '',
+      marksKey(incomingNote.marks, incomingNote.content),
+    ].join('\u0000');
     if (noteKeys.has(key)) {
       summary.skipped.notes += 1;
       continue;
@@ -547,6 +557,7 @@ export function applyDatabaseImport(currentData, incomingData, mode = 'merge', o
       id: uid('n'),
       passageId: targetPassageId,
       content: incomingNote.content,
+      marks: cloneMarks(incomingNote.marks),
       date: incomingNote.date || now.slice(0, 10),
       theme: incomingNote.theme || '',
       createdAt: incomingNote.createdAt || now,

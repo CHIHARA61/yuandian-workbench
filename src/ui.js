@@ -1,4 +1,5 @@
 import { setIcon } from 'obsidian';
+import { MARK_STACK_ORDER, normalizeMarks } from './marks.js';
 
 /** 小型 DOM 构造器，文本一律走 textContent，不把用户输入当 HTML 解析。 */
 export function h(tag, options = {}, ...children) {
@@ -118,6 +119,73 @@ export function appendHighlighted(parent, value, terms) {
   }
   if (lastIndex < str.length) {
     parent.appendChild(document.createTextNode(str.slice(lastIndex)));
+  }
+  return parent;
+}
+
+/**
+ * 渲染带轻量样式的正文：先用样式区间与检索词命中区间合并切分，再按样式嵌套包裹、按命中包 <mark>。
+ * 样式只是额外的 span，文字仍是原来的纯文本；检索命中跨样式边界时整词仍连续高亮。
+ */
+export function appendStyledText(parent, value, rawMarks, terms) {
+  const str = String(value ?? '');
+  if (!str) return parent;
+  const marks = normalizeMarks(rawMarks, str);
+  const cleaned = [...new Set((terms || []).filter(Boolean))].sort((a, b) => b.length - a.length);
+  const hits = [];
+  if (cleaned.length > 0) {
+    let regex;
+    try {
+      regex = new RegExp(`(${cleaned.map(escapeRegExp).join('|')})`, 'gi');
+    } catch {
+      regex = null;
+    }
+    if (regex) {
+      let match;
+      while ((match = regex.exec(str)) !== null) {
+        if (match[0].length === 0) {
+          regex.lastIndex += 1;
+          continue;
+        }
+        hits.push({ start: match.index, end: match.index + match[0].length });
+      }
+    }
+  }
+  if (marks.length === 0 && hits.length === 0) {
+    parent.appendChild(document.createTextNode(str));
+    return parent;
+  }
+
+  const boundaries = new Set([0, str.length]);
+  for (const mark of marks) {
+    boundaries.add(mark.start);
+    boundaries.add(mark.end);
+  }
+  for (const hit of hits) {
+    boundaries.add(hit.start);
+    boundaries.add(hit.end);
+  }
+  const points = [...boundaries].filter((n) => n >= 0 && n <= str.length).sort((a, b) => a - b);
+  const stackRank = Object.fromEntries(MARK_STACK_ORDER.map((style, index) => [style, index]));
+  for (let index = 0; index < points.length - 1; index += 1) {
+    const from = points[index];
+    const to = points[index + 1];
+    if (from >= to) continue;
+    const piece = str.slice(from, to);
+    const isHit = hits.some((hit) => hit.start <= from && to <= hit.end);
+    let node = isHit ? h('mark', { cls: 'yd-hit', text: piece }) : document.createTextNode(piece);
+    const active = marks
+      .filter((mark) => mark.start <= from && to <= mark.end)
+      .sort((a, b) => (stackRank[a.style] ?? 99) - (stackRank[b.style] ?? 99));
+    // 排序后从内向外包：先包内层，最终外层先出现；active 已按外层→内层排序，倒序包裹即可。
+    for (let cursor = active.length - 1; cursor >= 0; cursor -= 1) {
+      const style = active[cursor].style;
+      node = h('span', {
+        cls: ['yd-text-mark', `yd-mark-${style}`],
+        attrs: { 'data-mark': style },
+      }, node);
+    }
+    parent.appendChild(node);
   }
   return parent;
 }
