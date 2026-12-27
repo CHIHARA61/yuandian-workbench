@@ -1,6 +1,6 @@
 {
   "name": "classics-workbench",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "private": true,
   "type": "module",
   "description": "Classics Workbench — an Obsidian plugin for reading and annotating classical Chinese texts.",

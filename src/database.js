@@ -222,7 +222,7 @@ export function buildExportPayload(data, scopeInput = {}, options = {}) {
     format: DATABASE_EXPORT_FORMAT,
     formatVersion: DATABASE_FORMAT_VERSION,
     exportedAt: now.toISOString(),
-    source: { pluginId: 'yuandian-workbench', pluginVersion: trimStr(options.pluginVersion) || '1.4.0' },
+    source: { pluginId: 'yuandian-workbench', pluginVersion: trimStr(options.pluginVersion) || '1.4.1' },
     includes: { commentaries: includeCommentaries, notes: includeNotes },
     scope,
     counts: summarizeData(exportData),
