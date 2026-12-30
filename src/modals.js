@@ -62,17 +62,6 @@ function makeTextarea(value = '', options = {}) {
   return textarea;
 }
 
-function makeDatalist(id, values) {
-  const list = h('datalist', { attrs: { id } });
-  for (const value of values) list.appendChild(h('option', { attrs: { value } }));
-  return list;
-}
-
-function fillDatalist(list, values) {
-  clear(list);
-  for (const value of values) list.appendChild(h('option', { attrs: { value } }));
-}
-
 function contextBox(title, body) {
   return h(
     'div',
@@ -84,28 +73,19 @@ function contextBox(title, body) {
 
 function passageSelect(data, selectedId = '', workHint = 'all') {
   const passages = getPassagesSorted(data);
-  const select = h('select', { cls: 'yd-select', attrs: { 'aria-label': '所属原句' } });
-  let currentWork = null;
-  let group = null;
-  for (const passage of passages) {
-    if (passage.work !== currentWork) {
-      currentWork = passage.work;
-      group = h('optgroup', { attrs: { label: passage.work } });
-      select.appendChild(group);
-    }
-    const original = passage.readings[0]?.text || '';
-    group.appendChild(
-      h('option', {
-        text: `${passage.chapter} · 第 ${passage.sentenceNo} 句 — ${excerpt(original, 30)}`,
-        attrs: { value: passage.id },
-      }),
-    );
-  }
+  const options = passages.map((passage) => ({
+    value: passage.id,
+    label: `${passage.chapter} · 第 ${passage.sentenceNo} 句 — ${excerpt(passage.readings[0]?.text || '', 30)}`,
+    group: passage.work,
+  }));
   const preferred = passages.find((item) => item.id === selectedId)
     || (workHint && workHint !== 'all' ? passages.find((item) => item.work === workHint) : null)
     || passages[0];
-  if (preferred) select.value = preferred.id;
-  return select;
+  return createCustomSelect({
+    options,
+    value: preferred ? preferred.id : '',
+    ariaLabel: '所属原句',
+  });
 }
 
 function editionOptions(data, work, placeholder = '请选择版本') {
@@ -883,8 +863,8 @@ export class AddCommentaryModal extends FormModal {
         passage.readings[0]?.text || '',
       ));
     } else {
-      this.passageSelect = passageSelect(data, '', this.workHint);
-      form.appendChild(this.field('系于哪一句', this.passageSelect, { required: true }));
+      this.passageSelect = this.registerOverlay(passageSelect(data, '', this.workHint));
+      form.appendChild(this.field('系于哪一句', this.passageSelect.el, { required: true }));
     }
 
     this.authorInput = makeInput('', { placeholder: '如：王弼、朱熹', ariaLabel: '注者人名' });
@@ -972,17 +952,18 @@ export class AddNoteModal extends FormModal {
       this.passageId = passage.id;
       form.appendChild(contextBox(passageRef(passage), passage.readings[0]?.text || ''));
     } else {
-      this.passageSelect = passageSelect(data, '', this.workHint);
-      form.appendChild(this.field('系于哪一句', this.passageSelect, { required: true }));
+      this.passageSelect = this.registerOverlay(passageSelect(data, '', this.workHint));
+      form.appendChild(this.field('系于哪一句', this.passageSelect.el, { required: true }));
     }
 
-    const listThemeId = `yd-themes-${uid('l')}`;
-    const themes = getThemes(data);
     this.contentInput = makeTextarea('', { rows: 6, placeholder: '写下自己的理解、疑问、联想或待查线索…', ariaLabel: '按文' });
     this.dateInput = makeInput(todayISO(), { type: 'date', ariaLabel: '日期' });
-    this.themeInput = makeInput(this.themeHint, { placeholder: '如：性自命出、心性论', list: listThemeId, ariaLabel: '项目主题' });
-
-    form.appendChild(makeDatalist(listThemeId, themes));
+    this.themeInput = makeInput(this.themeHint, { placeholder: '如：性自命出、心性论', ariaLabel: '项目主题' });
+    this.themeSuggest = this.registerOverlay(attachValueSuggestions({
+      input: this.themeInput,
+      getItems: () => getThemes(this.plugin.data).map((theme) => ({ value: theme, meta: '已有主题' })),
+      ariaLabel: '已有主题',
+    }));
     form.appendChild(this.field('按文', this.contentInput, { required: true }));
     form.appendChild(
       h(

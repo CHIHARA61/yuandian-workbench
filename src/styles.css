@@ -1,6 +1,9 @@
 /* ==========================================================================
    原典注疏工作台 · 样式
    以 Obsidian 主题变量为底，只补充一套中性的“纸墨朱砂”强调色；明暗主题均可。
+   控件统一：输入框、自定义下拉、筛选器、建议/选项浮层共用同一套圆角、边框、底色与焦点环 token。
+   限制：不使用 !important，不使用 text-decoration 子属性、text-underline-offset、text-indent
+   等部分支持的属性；除主题变量外，所有规则都限定在 .yd- 命名空间内，不改 Obsidian 全局样式。
    ========================================================================== */
 
 .yd-workbench,
@@ -35,6 +38,13 @@
   --yd-yan-bg: #faf3eb;
   --yd-yan-border: #ebdccd;
   --yd-shadow: 0 1px 2px rgba(36, 26, 15, 0.04), 0 6px 20px rgba(36, 26, 15, 0.035);
+  /* 表单控件与自定义下拉共用 */
+  --yd-control-bg: var(--yd-bg);
+  --yd-control-border: var(--yd-border-strong);
+  --yd-control-radius: 8px;
+  --yd-control-height: 38px;
+  --yd-control-font: 13.5px;
+  --yd-control-ring: 0 0 0 2.5px var(--yd-accent-soft);
 }
 
 .theme-dark .yd-workbench,
@@ -397,38 +407,62 @@
   white-space: nowrap;
 }
 
-.yd-workbench select.yd-filter-select {
+/* 筛选器：与表单下拉同一套触发器和浮层，只更紧凑、底色用次级表面 */
+.yd-workbench .yd-filter button.yd-select-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex: 0 1 auto;
+  min-width: 0;
   width: auto;
   max-width: 270px;
   height: 32px;
   margin: 0;
-  padding: 0 28px 0 10px;
+  padding: 0 8px 0 10px;
   border: 1px solid var(--yd-border);
-  border-radius: 8px;
+  border-radius: var(--yd-control-radius);
   background-color: var(--yd-surface);
   color: var(--yd-text);
   font-family: var(--yd-ui);
   font-size: 12.5px;
+  font-weight: 400;
   line-height: 1.4;
+  text-align: left;
   text-overflow: ellipsis;
   box-shadow: none;
+  outline: none;
   cursor: pointer;
   transition: border-color 0.14s ease, box-shadow 0.14s ease;
 }
 
-.yd-workbench select.yd-filter-select:hover {
+.yd-workbench .yd-filter button.yd-select-trigger .yd-select-trigger-value {
+  flex: 0 1 auto;
+}
+
+.yd-workbench .yd-filter button.yd-select-trigger .yd-select-chevron svg {
+  width: 14px;
+  height: 14px;
+}
+
+.yd-workbench .yd-filter button.yd-select-trigger:hover {
   border-color: var(--yd-border-strong);
 }
 
-.yd-workbench select.yd-filter-select:focus {
+.yd-workbench .yd-filter button.yd-select-trigger:focus,
+.yd-workbench .yd-filter button.yd-select-trigger[aria-expanded="true"] {
   border-color: var(--yd-accent);
   box-shadow: 0 0 0 2px var(--yd-accent-soft);
   outline: none;
 }
 
-.yd-workbench select.yd-filter-select:disabled {
+.yd-workbench .yd-filter button.yd-select-trigger:disabled {
   opacity: 0.52;
   cursor: default;
+}
+
+.yd-workbench .yd-filter button.yd-select-trigger:disabled:hover {
+  border-color: var(--yd-border);
 }
 
 .yd-filter.is-disabled .yd-filter-label {
@@ -1053,9 +1087,9 @@
   height: 34px;
   margin: 0;
   padding: 0 10px;
-  border: 1px solid var(--yd-border-strong);
-  border-radius: 7px;
-  background-color: var(--yd-bg);
+  border: 1px solid var(--yd-control-border);
+  border-radius: var(--yd-control-radius);
+  background-color: var(--yd-control-bg);
   color: var(--yd-text);
   font-family: var(--yd-ui);
   font-size: 13px;
@@ -1073,7 +1107,7 @@
 
 .yd-workbench .yd-inline-editor input.yd-input:focus {
   border-color: var(--yd-accent);
-  box-shadow: 0 0 0 2.5px var(--yd-accent-soft);
+  box-shadow: var(--yd-control-ring);
   outline: none;
 }
 
@@ -1679,17 +1713,16 @@
 }
 
 .modal.yd-modal input.yd-input,
-.modal.yd-modal textarea.yd-textarea,
-.modal.yd-modal select.yd-select {
+.modal.yd-modal textarea.yd-textarea {
   width: 100%;
   height: auto;
   margin: 0;
-  border: 1px solid var(--yd-border-strong);
-  border-radius: 8px;
-  background-color: var(--yd-bg);
+  border: 1px solid var(--yd-control-border);
+  border-radius: var(--yd-control-radius);
+  background-color: var(--yd-control-bg);
   color: var(--yd-text);
   font-family: var(--yd-ui);
-  font-size: 13.5px;
+  font-size: var(--yd-control-font);
   line-height: 1.5;
   box-shadow: none;
   outline: none;
@@ -1697,7 +1730,7 @@
 }
 
 .modal.yd-modal input.yd-input {
-  height: 38px;
+  height: var(--yd-control-height);
   padding: 0 11px;
 }
 
@@ -1708,17 +1741,10 @@
   resize: vertical;
 }
 
-.modal.yd-modal select.yd-select {
-  height: 38px;
-  padding: 0 30px 0 11px;
-  cursor: pointer;
-}
-
 .modal.yd-modal input.yd-input:focus,
-.modal.yd-modal textarea.yd-textarea:focus,
-.modal.yd-modal select.yd-select:focus {
+.modal.yd-modal textarea.yd-textarea:focus {
   border-color: var(--yd-accent);
-  box-shadow: 0 0 0 2.5px var(--yd-accent-soft);
+  box-shadow: var(--yd-control-ring);
   outline: none;
 }
 
@@ -1729,8 +1755,7 @@
 }
 
 .modal.yd-modal input.yd-input:disabled,
-.modal.yd-modal textarea.yd-textarea:disabled,
-.modal.yd-modal select.yd-select:disabled {
+.modal.yd-modal textarea.yd-textarea:disabled {
   opacity: 0.55;
   cursor: not-allowed;
 }
@@ -2262,6 +2287,11 @@
   background: var(--yd-accent-soft);
 }
 
+.yd-file-picker:focus-within {
+  border-color: var(--yd-accent);
+  box-shadow: var(--yd-control-ring);
+}
+
 .modal.yd-modal input.yd-file-input {
   position: absolute;
   left: 0;
@@ -2486,15 +2516,15 @@
   justify-content: space-between;
   gap: 8px;
   width: 100%;
-  height: 38px;
+  height: var(--yd-control-height);
   margin: 0;
   padding: 0 11px;
-  border: 1px solid var(--yd-border-strong);
-  border-radius: 8px;
-  background-color: var(--yd-bg);
+  border: 1px solid var(--yd-control-border);
+  border-radius: var(--yd-control-radius);
+  background-color: var(--yd-control-bg);
   color: var(--yd-text);
   font-family: var(--yd-ui);
-  font-size: 13.5px;
+  font-size: var(--yd-control-font);
   font-weight: 400;
   line-height: 1.5;
   text-align: left;
@@ -2511,7 +2541,7 @@
 .modal.yd-modal button.yd-select-trigger:focus,
 .modal.yd-modal button.yd-select-trigger[aria-expanded="true"] {
   border-color: var(--yd-accent);
-  box-shadow: 0 0 0 2.5px var(--yd-accent-soft);
+  box-shadow: var(--yd-control-ring);
   outline: none;
 }
 
@@ -2576,6 +2606,25 @@
 
 .yd-picker-check {
   color: var(--yd-suggest-accent);
+}
+
+.yd-suggest-panel .yd-picker-group {
+  padding: 7px 9px 3px;
+  color: var(--yd-suggest-faint);
+  font-family: var(--yd-suggest-serif);
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 1.48;
+  letter-spacing: 0.08em;
+  pointer-events: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.yd-suggest-panel .yd-picker-group:not(:first-child) {
+  margin-top: 4px;
+  padding-top: 9px;
+  border-top: 1px dashed color-mix(in srgb, var(--yd-suggest-border) 70%, transparent);
 }
 
 /* ---------------------------------- 响应式 -------------------------------- */
@@ -2675,10 +2724,11 @@
     flex: 1 1 calc(50% - 8px);
   }
 
-  .yd-workbench select.yd-filter-select {
-    flex: 1;
+  .yd-workbench .yd-filter button.yd-select-trigger {
+    flex: 1 1 auto;
     min-width: 0;
     max-width: none;
+    width: auto;
   }
 
   .yd-workbench .yd-clear-btn {

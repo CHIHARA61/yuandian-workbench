@@ -53,6 +53,8 @@ import {
 } from './ui.js';
 import { createRichEditor } from './rich-editor.js';
 import { attachSourceSuggestions } from './source-suggest-ui.js';
+import { attachValueSuggestions } from './value-suggest-ui.js';
+import { createCustomSelect } from './custom-select.js';
 
 /** 进入原地编辑前把文本与样式对齐到 textarea 使用的换行（\n）。 */
 function editorStateFrom(rawText, rawMarks) {
@@ -126,6 +128,8 @@ export class WorkbenchView extends ItemView {
     this.root = null;
     this.editing = null;
     this.sourceSuggest = null;
+    this.themeSuggest = null;
+    this.filterPickers = [];
   }
 
   getViewType() {
@@ -162,6 +166,8 @@ export class WorkbenchView extends ItemView {
   async onClose() {
     this.editing = null;
     this.destroySourceSuggest();
+    this.destroyThemeSuggest();
+    this.destroyFilterPickers();
     this.root = null;
     this.contentEl.removeClass('yd-view');
     this.contentEl.empty();
@@ -268,11 +274,6 @@ export class WorkbenchView extends ItemView {
 
     this.searchInput.addEventListener('input', () => this.onSearchInput());
     this.searchInput.addEventListener('search', () => this.onSearchInput());
-    this.filtersEl.addEventListener('change', (event) => {
-      const target = event.target instanceof Element ? event.target.closest('select[data-filter]') : null;
-      if (!target) return;
-      this.onFilterChange(target.dataset.filter, target.value);
-    });
   }
 
   /* ---------------------------- 状态与渲染入口 ---------------------------- */
@@ -341,26 +342,31 @@ export class WorkbenchView extends ItemView {
   /* ---------------------------- 筛选器 ---------------------------- */
 
   makeFilter(label, name, options, value, disabled = false) {
-    const select = h('select', {
-      cls: 'yd-filter-select',
-      attrs: {
-        'aria-label': label,
-        'data-filter': name,
-        disabled: disabled || undefined,
-      },
+    const picker = createCustomSelect({
+      options: options.map((option) => ({
+        value: option.value,
+        label: option.label,
+        disabled: Boolean(option.disabled),
+      })),
+      value,
+      ariaLabel: label,
+      onChange: (next) => this.onFilterChange(name, next),
     });
-    for (const option of options) {
-      select.appendChild(h('option', {
-        text: option.label,
-        attrs: { value: option.value, disabled: option.disabled || undefined },
-      }));
-    }
-    select.value = value;
-    return h('label', { cls: ['yd-filter', disabled && 'is-disabled'] }, h('span', { cls: 'yd-filter-label', text: label }), select);
+    picker.el.classList.add('yd-filter-select');
+    picker.el.dataset.filter = name;
+    picker.disabled = Boolean(disabled);
+    this.filterPickers.push(picker);
+    return h(
+      'label',
+      { cls: ['yd-filter', disabled && 'is-disabled'] },
+      h('span', { cls: 'yd-filter-label', text: label }),
+      picker.el,
+    );
   }
 
   renderFilters() {
     if (!this.filtersEl) return;
+    this.destroyFilterPickers();
     clear(this.filtersEl);
     const data = this.data;
     const state = this.state;
@@ -541,6 +547,7 @@ export class WorkbenchView extends ItemView {
   renderResults(result = searchPassages(this.data, this.state)) {
     if (!this.resultsEl) return;
     this.destroySourceSuggest();
+    this.destroyThemeSuggest();
     clear(this.resultsEl);
     const data = this.data;
     if (data.passages.length === 0) {
@@ -881,6 +888,23 @@ export class WorkbenchView extends ItemView {
     }
   }
 
+  destroyThemeSuggest() {
+    if (this.themeSuggest) {
+      this.themeSuggest.destroy();
+      this.themeSuggest = null;
+    }
+  }
+
+  destroyFilterPickers() {
+    for (const picker of this.filterPickers.splice(0)) {
+      try {
+        picker?.destroy?.();
+      } catch {
+        // 清理单个筛选器下拉失败不影响重绘
+      }
+    }
+  }
+
   buildEditorActions() {
     const cancel = h('button', {
       cls: 'yd-btn yd-inline-btn is-secondary',
@@ -1018,14 +1042,17 @@ export class WorkbenchView extends ItemView {
 
   buildNoteEditor(note) {
     const draft = this.editing.draft;
-    const themeListId = `yd-editor-themes-${uid('l')}`;
     const dateInput = this.bindDraftField(inlineInput('日期', draft.date, { type: 'date' }), 'date');
     const themeInput = this.bindDraftField(
-      inlineInput('项目主题', draft.theme, { placeholder: '如：性自命出、心性论', list: themeListId }),
+      inlineInput('项目主题', draft.theme, { placeholder: '如：性自命出、心性论' }),
       'theme',
     );
-    const themeList = h('datalist', { attrs: { id: themeListId } });
-    for (const theme of getThemes(this.data)) themeList.appendChild(h('option', { attrs: { value: theme } }));
+    this.destroyThemeSuggest();
+    this.themeSuggest = attachValueSuggestions({
+      input: themeInput,
+      getItems: () => getThemes(this.data).map((theme) => ({ value: theme, meta: '已有主题' })),
+      ariaLabel: '已有主题',
+    });
     const rich = createRichEditor({
       text: draft.text,
       marks: draft.marks,
@@ -1047,7 +1074,6 @@ export class WorkbenchView extends ItemView {
           editorField('日期', dateInput, { required: true }),
           editorField('项目主题', themeInput),
         ),
-        themeList,
       ],
     });
   }

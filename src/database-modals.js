@@ -15,6 +15,7 @@ import {
   validateDatabaseExport,
 } from './database.js';
 import { clear, excerpt, h } from './ui.js';
+import { createCustomSelect } from './custom-select.js';
 
 function pad2(value) {
   return String(value).padStart(2, '0');
@@ -28,10 +29,6 @@ function formatDateTime(value) {
 
 export function formatDatabaseCounts(counts) {
   return `${counts.works} 部原典 · ${counts.passages} 句 · ${counts.editions} 个版本 · ${counts.commentaries} 条注 · ${counts.notes} 条按`;
-}
-
-function makeOption(value, label) {
-  return h('option', { text: label, attrs: { value } });
 }
 
 function formatIncludedParts(includes) {
@@ -69,35 +66,54 @@ export class ExportDatabaseModal extends FormModal {
     });
     form.appendChild(this.introEl);
 
-    this.scopeSelect = h('select', { cls: 'yd-select', attrs: { 'aria-label': '导出范围' } });
-    this.scopeSelect.appendChild(makeOption('all', '全部数据库'));
-    this.scopeSelect.appendChild(makeOption('work', '按原典（整部原典）'));
-    this.scopeSelect.appendChild(makeOption('chapter', '按篇目（原典中的一篇）'));
-    this.scopeSelect.appendChild(makeOption('sentences', '按句选择（任选若干句的全部内容）'));
-    form.appendChild(this.field('导出范围', this.scopeSelect, {
+    this.scopeSelect = this.registerOverlay(createCustomSelect({
+      options: [
+        { value: 'all', label: '全部数据库' },
+        { value: 'work', label: '按原典（整部原典）' },
+        { value: 'chapter', label: '按篇目（原典中的一篇）' },
+        { value: 'sentences', label: '按句选择（任选若干句的全部内容）' },
+      ],
+      value: 'all',
+      ariaLabel: '导出范围',
+      onChange: () => this.onScopeTypeChange(),
+    }));
+    form.appendChild(this.field('导出范围', this.scopeSelect.el, {
       required: true,
       hint: '按原典导出整部书的全部篇目；按篇目导出其中一篇；按句选择可勾选任意若干句。',
     }));
 
-    this.secondarySelect = h('select', { cls: 'yd-select', attrs: { 'aria-label': '次级内容' } });
-    for (const mode of SECONDARY_MODES) this.secondarySelect.appendChild(makeOption(mode, SECONDARY_LABELS[mode]));
-    this.secondarySelect.value = 'all';
-    form.appendChild(this.field('次级内容', this.secondarySelect, {
+    this.secondarySelect = this.registerOverlay(createCustomSelect({
+      options: SECONDARY_MODES.map((mode) => ({ value: mode, label: SECONDARY_LABELS[mode] })),
+      value: 'all',
+      ariaLabel: '次级内容',
+      onChange: () => this.updatePreview(),
+    }));
+    form.appendChild(this.field('次级内容', this.secondarySelect.el, {
       required: true,
       hint: '原典版本始终导出。这里决定每句下面的注、按带不带：可以全部导出、只带注、只带按，或都不带（仅原典）。',
     }));
 
     const works = getWorks(data);
-    this.workSelect = h('select', { cls: 'yd-select', attrs: { 'aria-label': '导出原典' } });
-    for (const work of works) {
-      const count = data.passages.filter((passage) => passage.work === work).length;
-      this.workSelect.appendChild(makeOption(work, `${work}（${count} 句）`));
-    }
-    this.workSelect.value = works.includes(this.initialWork) ? this.initialWork : works[0];
-    this.workField = this.field('原典', this.workSelect, { required: true });
+    this.workSelect = this.registerOverlay(createCustomSelect({
+      options: works.map((work) => ({
+        value: work,
+        label: `${work}（${data.passages.filter((passage) => passage.work === work).length} 句）`,
+      })),
+      value: works.includes(this.initialWork) ? this.initialWork : works[0],
+      ariaLabel: '导出原典',
+      onChange: () => this.onWorkChange(),
+    }));
+    this.workField = this.field('原典', this.workSelect.el, { required: true });
 
-    this.chapterSelect = h('select', { cls: 'yd-select', attrs: { 'aria-label': '导出篇目' } });
-    this.chapterField = this.field('篇目', this.chapterSelect, { required: true });
+    this.chapterSelect = this.registerOverlay(createCustomSelect({
+      ariaLabel: '导出篇目',
+      onChange: () => {
+        this.selectedSentenceIds.clear();
+        this.renderPicker();
+        this.updatePreview();
+      },
+    }));
+    this.chapterField = this.field('篇目', this.chapterSelect.el, { required: true });
 
     this.pickCountEl = h('span', { cls: 'yd-pick-count', text: '已选 0 句' });
     this.pickAllBtn = h('button', { cls: 'yd-btn yd-btn-secondary yd-picker-btn', text: '全选当前', attrs: { type: 'button' } });
@@ -129,14 +145,6 @@ export class ExportDatabaseModal extends FormModal {
       this.previewEl,
     ));
 
-    this.scopeSelect.addEventListener('change', () => this.onScopeTypeChange());
-    this.secondarySelect.addEventListener('change', () => this.updatePreview());
-    this.workSelect.addEventListener('change', () => this.onWorkChange());
-    this.chapterSelect.addEventListener('change', () => {
-      this.selectedSentenceIds.clear();
-      this.renderPicker();
-      this.updatePreview();
-    });
     this.pickAllBtn.addEventListener('click', () => {
       for (const passage of this.pickerPassages) this.selectedSentenceIds.add(passage.id);
       this.renderPicker();
@@ -173,23 +181,23 @@ export class ExportDatabaseModal extends FormModal {
     const work = this.workSelect.value;
     const chapters = getChapters(data, work);
     const previous = initial ? this.chapterPreference : this.chapterSelect.value;
-    clear(this.chapterSelect);
+    const options = [];
     if (includeAll) {
       const count = data.passages.filter((passage) => passage.work === work).length;
-      this.chapterSelect.appendChild(makeOption('all', `全部篇目（${count} 句）`));
+      options.push({ value: 'all', label: `全部篇目（${count} 句）` });
     }
     for (const chapter of chapters) {
       const count = data.passages.filter((passage) => passage.work === work && passage.chapter === chapter).length;
-      this.chapterSelect.appendChild(makeOption(chapter, `${chapter}（${count} 句）`));
+      options.push({ value: chapter, label: `${chapter}（${count} 句）` });
     }
-    const values = [...this.chapterSelect.options].map((option) => option.value);
+    const values = options.map((option) => option.value);
     let desired = includeAll ? 'all' : chapters[0];
     if (previous && values.includes(previous)) {
       desired = previous;
     } else if (this.chapterPreference && values.includes(this.chapterPreference)) {
       desired = this.chapterPreference;
     }
-    this.chapterSelect.value = desired;
+    this.chapterSelect.setOptions(options, desired);
     if (includeAll || !initial) this.chapterPreference = '';
   }
 
@@ -377,11 +385,20 @@ export class ImportDatabaseModal extends FormModal {
       this.previewEl,
     ));
 
-    this.modeSelect = h('select', { cls: 'yd-select', attrs: { 'aria-label': '导入方式' } });
-    this.modeSelect.appendChild(makeOption('merge', '合并到当前数据库（保留现有内容，只补入新增内容）'));
-    this.modeSelect.appendChild(makeOption('replace', '替换当前数据库（清空现有内容后导入）'));
+    this.modeSelect = this.registerOverlay(createCustomSelect({
+      options: [
+        { value: 'merge', label: '合并到当前数据库（保留现有内容，只补入新增内容）' },
+        { value: 'replace', label: '替换当前数据库（清空现有内容后导入）' },
+      ],
+      value: 'merge',
+      ariaLabel: '导入方式',
+      onChange: () => {
+        this.replaceCheck.checked = false;
+        this.renderPreview();
+      },
+    }));
     this.modeSelect.disabled = true;
-    form.appendChild(this.field('导入方式', this.modeSelect, {
+    form.appendChild(this.field('导入方式', this.modeSelect.el, {
       required: true,
       hint: '合并：句目按原典、篇目、句号对齐；版本按名称复用；已有同名版本原文不覆盖；完全相同的注、按跳过。替换：整体改为文件里的内容。',
     }));
@@ -399,10 +416,6 @@ export class ImportDatabaseModal extends FormModal {
     form.appendChild(this.replaceWrap);
 
     this.fileInput.addEventListener('change', () => this.onFilePicked());
-    this.modeSelect.addEventListener('change', () => {
-      this.replaceCheck.checked = false;
-      this.renderPreview();
-    });
     this.replaceCheck.addEventListener('change', () => this.updateControls());
     this.renderPreview();
   }

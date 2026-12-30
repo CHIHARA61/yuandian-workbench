@@ -2143,6 +2143,7 @@ function createCustomSelect({ options = [], value = "", ariaLabel = "", placehol
   let panel = null;
   let open = false;
   let activeIndex = -1;
+  let rowEls = [];
   let destroyed = false;
   const teardown = [];
   const syncTrigger = () => {
@@ -2198,9 +2199,8 @@ function createCustomSelect({ options = [], value = "", ariaLabel = "", placehol
   const setActiveIndex = (next) => {
     if (!panel) return;
     activeIndex = next;
-    const rows = [...panel.children];
-    rows.forEach((row2, index) => row2.classList.toggle("is-active", index === next));
-    const row = rows[next];
+    rowEls.forEach((row2, index) => row2.classList.toggle("is-active", index === next));
+    const row = rowEls[next];
     if (row) {
       el.setAttribute("aria-activedescendant", row.id);
       const top = row.offsetTop;
@@ -2213,7 +2213,13 @@ function createCustomSelect({ options = [], value = "", ariaLabel = "", placehol
   };
   const renderPanel = () => {
     clear(panel);
+    rowEls = [];
+    let lastGroup = null;
     list.forEach((option, index) => {
+      if (option.group && option.group !== lastGroup) {
+        lastGroup = option.group;
+        panel.appendChild(h("div", { cls: "yd-picker-group", text: option.group }));
+      }
       const selected = option.value === current;
       const row = h(
         "div",
@@ -2247,6 +2253,7 @@ function createCustomSelect({ options = [], value = "", ariaLabel = "", placehol
           choose(index);
         });
       }
+      rowEls.push(row);
       panel.appendChild(row);
     });
   };
@@ -2343,8 +2350,14 @@ function createCustomSelect({ options = [], value = "", ariaLabel = "", placehol
     list = (Array.isArray(next) ? next : []).map((option) => ({
       value: String(option?.value ?? ""),
       label: String(option?.label ?? option?.value ?? ""),
+      group: option?.group ? String(option.group) : "",
       disabled: Boolean(option?.disabled)
     }));
+    el.dataset.options = JSON.stringify(list.map((option) => ({
+      value: option.value,
+      label: option.label,
+      disabled: option.disabled
+    })));
     const wanted = preferred === void 0 || preferred === null ? "" : String(preferred);
     const pick = list.find((option) => !option.disabled && option.value === wanted) || list.find((option) => !option.disabled) || null;
     current = pick ? pick.value : "";
@@ -2389,10 +2402,25 @@ function createCustomSelect({ options = [], value = "", ariaLabel = "", placehol
     get isOpen() {
       return open;
     },
+    get disabled() {
+      return el.disabled;
+    },
+    set disabled(next) {
+      el.disabled = Boolean(next);
+      if (el.disabled) close();
+    },
     get options() {
       return list.map((option) => ({ ...option }));
     }
   };
+  Object.defineProperty(el, "value", {
+    configurable: true,
+    enumerable: false,
+    get: () => current,
+    set: (next) => {
+      notice.value = next;
+    }
+  });
   setOptions(options, value);
   el.addEventListener("click", () => {
     if (destroyed) return;
@@ -2449,11 +2477,6 @@ function makeTextarea(value = "", options = {}) {
   textarea.value = value ?? "";
   return textarea;
 }
-function makeDatalist(id, values) {
-  const list = h("datalist", { attrs: { id } });
-  for (const value of values) list.appendChild(h("option", { attrs: { value } }));
-  return list;
-}
 function contextBox(title, body) {
   return h(
     "div",
@@ -2464,26 +2487,17 @@ function contextBox(title, body) {
 }
 function passageSelect(data, selectedId = "", workHint = "all") {
   const passages = getPassagesSorted(data);
-  const select = h("select", { cls: "yd-select", attrs: { "aria-label": "所属原句" } });
-  let currentWork = null;
-  let group = null;
-  for (const passage of passages) {
-    if (passage.work !== currentWork) {
-      currentWork = passage.work;
-      group = h("optgroup", { attrs: { label: passage.work } });
-      select.appendChild(group);
-    }
-    const original = passage.readings[0]?.text || "";
-    group.appendChild(
-      h("option", {
-        text: `${passage.chapter} · 第 ${passage.sentenceNo} 句 — ${excerpt(original, 30)}`,
-        attrs: { value: passage.id }
-      })
-    );
-  }
+  const options = passages.map((passage) => ({
+    value: passage.id,
+    label: `${passage.chapter} · 第 ${passage.sentenceNo} 句 — ${excerpt(passage.readings[0]?.text || "", 30)}`,
+    group: passage.work
+  }));
   const preferred = passages.find((item) => item.id === selectedId) || (workHint && workHint !== "all" ? passages.find((item) => item.work === workHint) : null) || passages[0];
-  if (preferred) select.value = preferred.id;
-  return select;
+  return createCustomSelect({
+    options,
+    value: preferred ? preferred.id : "",
+    ariaLabel: "所属原句"
+  });
 }
 function editionOptions(data, work, placeholder = "请选择版本") {
   const editions = work ? getEditions(data, work) : [];
@@ -3174,8 +3188,8 @@ var AddCommentaryModal = class extends FormModal {
         passage.readings[0]?.text || ""
       ));
     } else {
-      this.passageSelect = passageSelect(data, "", this.workHint);
-      form.appendChild(this.field("系于哪一句", this.passageSelect, { required: true }));
+      this.passageSelect = this.registerOverlay(passageSelect(data, "", this.workHint));
+      form.appendChild(this.field("系于哪一句", this.passageSelect.el, { required: true }));
     }
     this.authorInput = makeInput("", { placeholder: "如：王弼、朱熹", ariaLabel: "注者人名" });
     this.bookInput = makeInput("", { placeholder: "如：老子道德经注", ariaLabel: "书名" });
@@ -3252,15 +3266,17 @@ var AddNoteModal = class extends FormModal {
       this.passageId = passage.id;
       form.appendChild(contextBox(passageRef(passage), passage.readings[0]?.text || ""));
     } else {
-      this.passageSelect = passageSelect(data, "", this.workHint);
-      form.appendChild(this.field("系于哪一句", this.passageSelect, { required: true }));
+      this.passageSelect = this.registerOverlay(passageSelect(data, "", this.workHint));
+      form.appendChild(this.field("系于哪一句", this.passageSelect.el, { required: true }));
     }
-    const listThemeId = `yd-themes-${uid("l")}`;
-    const themes = getThemes(data);
     this.contentInput = makeTextarea("", { rows: 6, placeholder: "写下自己的理解、疑问、联想或待查线索…", ariaLabel: "按文" });
     this.dateInput = makeInput(todayISO(), { type: "date", ariaLabel: "日期" });
-    this.themeInput = makeInput(this.themeHint, { placeholder: "如：性自命出、心性论", list: listThemeId, ariaLabel: "项目主题" });
-    form.appendChild(makeDatalist(listThemeId, themes));
+    this.themeInput = makeInput(this.themeHint, { placeholder: "如：性自命出、心性论", ariaLabel: "项目主题" });
+    this.themeSuggest = this.registerOverlay(attachValueSuggestions({
+      input: this.themeInput,
+      getItems: () => getThemes(this.plugin.data).map((theme) => ({ value: theme, meta: "已有主题" })),
+      ariaLabel: "已有主题"
+    }));
     form.appendChild(this.field("按文", this.contentInput, { required: true }));
     form.appendChild(
       h(
@@ -3468,7 +3484,7 @@ function buildExportPayload(data, scopeInput = {}, options = {}) {
     format: DATABASE_EXPORT_FORMAT,
     formatVersion: DATABASE_FORMAT_VERSION,
     exportedAt: now.toISOString(),
-    source: { pluginId: "yuandian-workbench", pluginVersion: trimStr(options.pluginVersion) || "1.5.0" },
+    source: { pluginId: "yuandian-workbench", pluginVersion: trimStr(options.pluginVersion) || "1.6.0" },
     includes: { commentaries: includeCommentaries, notes: includeNotes },
     scope,
     counts: summarizeData(exportData),
@@ -3798,9 +3814,6 @@ function formatDateTime(value) {
 function formatDatabaseCounts(counts) {
   return `${counts.works} 部原典 · ${counts.passages} 句 · ${counts.editions} 个版本 · ${counts.commentaries} 条注 · ${counts.notes} 条按`;
 }
-function makeOption(value, label) {
-  return h("option", { text: label, attrs: { value } });
-}
 function formatIncludedParts(includes) {
   if (!includes) return "";
   if (includes.commentaries && includes.notes) return "原典 + 注 + 按";
@@ -3829,32 +3842,51 @@ var ExportDatabaseModal = class extends FormModal {
       text: "导出成可移植的 JSON 数据库文件。另一个原典注疏工作台可以在“导入数据库”里直接读入。先选导出的原典范围，再选是否带上每句下面的注和按。"
     });
     form.appendChild(this.introEl);
-    this.scopeSelect = h("select", { cls: "yd-select", attrs: { "aria-label": "导出范围" } });
-    this.scopeSelect.appendChild(makeOption("all", "全部数据库"));
-    this.scopeSelect.appendChild(makeOption("work", "按原典（整部原典）"));
-    this.scopeSelect.appendChild(makeOption("chapter", "按篇目（原典中的一篇）"));
-    this.scopeSelect.appendChild(makeOption("sentences", "按句选择（任选若干句的全部内容）"));
-    form.appendChild(this.field("导出范围", this.scopeSelect, {
+    this.scopeSelect = this.registerOverlay(createCustomSelect({
+      options: [
+        { value: "all", label: "全部数据库" },
+        { value: "work", label: "按原典（整部原典）" },
+        { value: "chapter", label: "按篇目（原典中的一篇）" },
+        { value: "sentences", label: "按句选择（任选若干句的全部内容）" }
+      ],
+      value: "all",
+      ariaLabel: "导出范围",
+      onChange: () => this.onScopeTypeChange()
+    }));
+    form.appendChild(this.field("导出范围", this.scopeSelect.el, {
       required: true,
       hint: "按原典导出整部书的全部篇目；按篇目导出其中一篇；按句选择可勾选任意若干句。"
     }));
-    this.secondarySelect = h("select", { cls: "yd-select", attrs: { "aria-label": "次级内容" } });
-    for (const mode of SECONDARY_MODES) this.secondarySelect.appendChild(makeOption(mode, SECONDARY_LABELS[mode]));
-    this.secondarySelect.value = "all";
-    form.appendChild(this.field("次级内容", this.secondarySelect, {
+    this.secondarySelect = this.registerOverlay(createCustomSelect({
+      options: SECONDARY_MODES.map((mode) => ({ value: mode, label: SECONDARY_LABELS[mode] })),
+      value: "all",
+      ariaLabel: "次级内容",
+      onChange: () => this.updatePreview()
+    }));
+    form.appendChild(this.field("次级内容", this.secondarySelect.el, {
       required: true,
       hint: "原典版本始终导出。这里决定每句下面的注、按带不带：可以全部导出、只带注、只带按，或都不带（仅原典）。"
     }));
     const works = getWorks(data);
-    this.workSelect = h("select", { cls: "yd-select", attrs: { "aria-label": "导出原典" } });
-    for (const work of works) {
-      const count = data.passages.filter((passage) => passage.work === work).length;
-      this.workSelect.appendChild(makeOption(work, `${work}（${count} 句）`));
-    }
-    this.workSelect.value = works.includes(this.initialWork) ? this.initialWork : works[0];
-    this.workField = this.field("原典", this.workSelect, { required: true });
-    this.chapterSelect = h("select", { cls: "yd-select", attrs: { "aria-label": "导出篇目" } });
-    this.chapterField = this.field("篇目", this.chapterSelect, { required: true });
+    this.workSelect = this.registerOverlay(createCustomSelect({
+      options: works.map((work) => ({
+        value: work,
+        label: `${work}（${data.passages.filter((passage) => passage.work === work).length} 句）`
+      })),
+      value: works.includes(this.initialWork) ? this.initialWork : works[0],
+      ariaLabel: "导出原典",
+      onChange: () => this.onWorkChange()
+    }));
+    this.workField = this.field("原典", this.workSelect.el, { required: true });
+    this.chapterSelect = this.registerOverlay(createCustomSelect({
+      ariaLabel: "导出篇目",
+      onChange: () => {
+        this.selectedSentenceIds.clear();
+        this.renderPicker();
+        this.updatePreview();
+      }
+    }));
+    this.chapterField = this.field("篇目", this.chapterSelect.el, { required: true });
     this.pickCountEl = h("span", { cls: "yd-pick-count", text: "已选 0 句" });
     this.pickAllBtn = h("button", { cls: "yd-btn yd-btn-secondary yd-picker-btn", text: "全选当前", attrs: { type: "button" } });
     this.pickClearBtn = h("button", { cls: "yd-btn yd-btn-secondary yd-picker-btn", text: "清空", attrs: { type: "button" } });
@@ -3882,14 +3914,6 @@ var ExportDatabaseModal = class extends FormModal {
       h("span", { cls: "yd-field-label", text: "导出预览" }),
       this.previewEl
     ));
-    this.scopeSelect.addEventListener("change", () => this.onScopeTypeChange());
-    this.secondarySelect.addEventListener("change", () => this.updatePreview());
-    this.workSelect.addEventListener("change", () => this.onWorkChange());
-    this.chapterSelect.addEventListener("change", () => {
-      this.selectedSentenceIds.clear();
-      this.renderPicker();
-      this.updatePreview();
-    });
     this.pickAllBtn.addEventListener("click", () => {
       for (const passage of this.pickerPassages) this.selectedSentenceIds.add(passage.id);
       this.renderPicker();
@@ -3922,23 +3946,23 @@ var ExportDatabaseModal = class extends FormModal {
     const work = this.workSelect.value;
     const chapters = getChapters(data, work);
     const previous = initial ? this.chapterPreference : this.chapterSelect.value;
-    clear(this.chapterSelect);
+    const options = [];
     if (includeAll) {
       const count = data.passages.filter((passage) => passage.work === work).length;
-      this.chapterSelect.appendChild(makeOption("all", `全部篇目（${count} 句）`));
+      options.push({ value: "all", label: `全部篇目（${count} 句）` });
     }
     for (const chapter of chapters) {
       const count = data.passages.filter((passage) => passage.work === work && passage.chapter === chapter).length;
-      this.chapterSelect.appendChild(makeOption(chapter, `${chapter}（${count} 句）`));
+      options.push({ value: chapter, label: `${chapter}（${count} 句）` });
     }
-    const values = [...this.chapterSelect.options].map((option) => option.value);
+    const values = options.map((option) => option.value);
     let desired = includeAll ? "all" : chapters[0];
     if (previous && values.includes(previous)) {
       desired = previous;
     } else if (this.chapterPreference && values.includes(this.chapterPreference)) {
       desired = this.chapterPreference;
     }
-    this.chapterSelect.value = desired;
+    this.chapterSelect.setOptions(options, desired);
     if (includeAll || !initial) this.chapterPreference = "";
   }
   onWorkChange() {
@@ -4108,11 +4132,20 @@ var ImportDatabaseModal = class extends FormModal {
       h("span", { cls: "yd-field-label", text: "文件与导入预览" }),
       this.previewEl
     ));
-    this.modeSelect = h("select", { cls: "yd-select", attrs: { "aria-label": "导入方式" } });
-    this.modeSelect.appendChild(makeOption("merge", "合并到当前数据库（保留现有内容，只补入新增内容）"));
-    this.modeSelect.appendChild(makeOption("replace", "替换当前数据库（清空现有内容后导入）"));
+    this.modeSelect = this.registerOverlay(createCustomSelect({
+      options: [
+        { value: "merge", label: "合并到当前数据库（保留现有内容，只补入新增内容）" },
+        { value: "replace", label: "替换当前数据库（清空现有内容后导入）" }
+      ],
+      value: "merge",
+      ariaLabel: "导入方式",
+      onChange: () => {
+        this.replaceCheck.checked = false;
+        this.renderPreview();
+      }
+    }));
     this.modeSelect.disabled = true;
-    form.appendChild(this.field("导入方式", this.modeSelect, {
+    form.appendChild(this.field("导入方式", this.modeSelect.el, {
       required: true,
       hint: "合并：句目按原典、篇目、句号对齐；版本按名称复用；已有同名版本原文不覆盖；完全相同的注、按跳过。替换：整体改为文件里的内容。"
     }));
@@ -4128,10 +4161,6 @@ var ImportDatabaseModal = class extends FormModal {
     this.replaceWrap = h("div", { cls: "yd-replace-wrap" }, this.replaceLabel);
     form.appendChild(this.replaceWrap);
     this.fileInput.addEventListener("change", () => this.onFilePicked());
-    this.modeSelect.addEventListener("change", () => {
-      this.replaceCheck.checked = false;
-      this.renderPreview();
-    });
     this.replaceCheck.addEventListener("change", () => this.updateControls());
     this.renderPreview();
   }
@@ -4551,6 +4580,8 @@ var WorkbenchView = class extends import_obsidian4.ItemView {
     this.root = null;
     this.editing = null;
     this.sourceSuggest = null;
+    this.themeSuggest = null;
+    this.filterPickers = [];
   }
   getViewType() {
     return VIEW_TYPE;
@@ -4582,6 +4613,8 @@ var WorkbenchView = class extends import_obsidian4.ItemView {
   async onClose() {
     this.editing = null;
     this.destroySourceSuggest();
+    this.destroyThemeSuggest();
+    this.destroyFilterPickers();
     this.root = null;
     this.contentEl.removeClass("yd-view");
     this.contentEl.empty();
@@ -4683,11 +4716,6 @@ var WorkbenchView = class extends import_obsidian4.ItemView {
     this.topInner.appendChild(this.summaryEl);
     this.searchInput.addEventListener("input", () => this.onSearchInput());
     this.searchInput.addEventListener("search", () => this.onSearchInput());
-    this.filtersEl.addEventListener("change", (event) => {
-      const target = event.target instanceof Element ? event.target.closest("select[data-filter]") : null;
-      if (!target) return;
-      this.onFilterChange(target.dataset.filter, target.value);
-    });
   }
   /* ---------------------------- 状态与渲染入口 ---------------------------- */
   syncState() {
@@ -4748,25 +4776,30 @@ var WorkbenchView = class extends import_obsidian4.ItemView {
   }
   /* ---------------------------- 筛选器 ---------------------------- */
   makeFilter(label, name, options, value, disabled = false) {
-    const select = h("select", {
-      cls: "yd-filter-select",
-      attrs: {
-        "aria-label": label,
-        "data-filter": name,
-        disabled: disabled || void 0
-      }
+    const picker = createCustomSelect({
+      options: options.map((option) => ({
+        value: option.value,
+        label: option.label,
+        disabled: Boolean(option.disabled)
+      })),
+      value,
+      ariaLabel: label,
+      onChange: (next) => this.onFilterChange(name, next)
     });
-    for (const option of options) {
-      select.appendChild(h("option", {
-        text: option.label,
-        attrs: { value: option.value, disabled: option.disabled || void 0 }
-      }));
-    }
-    select.value = value;
-    return h("label", { cls: ["yd-filter", disabled && "is-disabled"] }, h("span", { cls: "yd-filter-label", text: label }), select);
+    picker.el.classList.add("yd-filter-select");
+    picker.el.dataset.filter = name;
+    picker.disabled = Boolean(disabled);
+    this.filterPickers.push(picker);
+    return h(
+      "label",
+      { cls: ["yd-filter", disabled && "is-disabled"] },
+      h("span", { cls: "yd-filter-label", text: label }),
+      picker.el
+    );
   }
   renderFilters() {
     if (!this.filtersEl) return;
+    this.destroyFilterPickers();
     clear(this.filtersEl);
     const data = this.data;
     const state = this.state;
@@ -4928,6 +4961,7 @@ var WorkbenchView = class extends import_obsidian4.ItemView {
   renderResults(result = searchPassages(this.data, this.state)) {
     if (!this.resultsEl) return;
     this.destroySourceSuggest();
+    this.destroyThemeSuggest();
     clear(this.resultsEl);
     const data = this.data;
     if (data.passages.length === 0) {
@@ -5254,6 +5288,20 @@ var WorkbenchView = class extends import_obsidian4.ItemView {
       this.sourceSuggest = null;
     }
   }
+  destroyThemeSuggest() {
+    if (this.themeSuggest) {
+      this.themeSuggest.destroy();
+      this.themeSuggest = null;
+    }
+  }
+  destroyFilterPickers() {
+    for (const picker of this.filterPickers.splice(0)) {
+      try {
+        picker?.destroy?.();
+      } catch {
+      }
+    }
+  }
   buildEditorActions() {
     const cancel = h("button", {
       cls: "yd-btn yd-inline-btn is-secondary",
@@ -5389,14 +5437,17 @@ var WorkbenchView = class extends import_obsidian4.ItemView {
   }
   buildNoteEditor(note) {
     const draft = this.editing.draft;
-    const themeListId = `yd-editor-themes-${uid("l")}`;
     const dateInput = this.bindDraftField(inlineInput("日期", draft.date, { type: "date" }), "date");
     const themeInput = this.bindDraftField(
-      inlineInput("项目主题", draft.theme, { placeholder: "如：性自命出、心性论", list: themeListId }),
+      inlineInput("项目主题", draft.theme, { placeholder: "如：性自命出、心性论" }),
       "theme"
     );
-    const themeList = h("datalist", { attrs: { id: themeListId } });
-    for (const theme of getThemes(this.data)) themeList.appendChild(h("option", { attrs: { value: theme } }));
+    this.destroyThemeSuggest();
+    this.themeSuggest = attachValueSuggestions({
+      input: themeInput,
+      getItems: () => getThemes(this.data).map((theme) => ({ value: theme, meta: "已有主题" })),
+      ariaLabel: "已有主题"
+    });
     const rich = createRichEditor({
       text: draft.text,
       marks: draft.marks,
@@ -5417,8 +5468,7 @@ var WorkbenchView = class extends import_obsidian4.ItemView {
           { cls: "yd-editor-grid is-two" },
           editorField("日期", dateInput, { required: true }),
           editorField("项目主题", themeInput)
-        ),
-        themeList
+        )
       ]
     });
   }

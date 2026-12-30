@@ -42,6 +42,7 @@ export function createCustomSelect({ options = [], value = '', ariaLabel = '', p
   let panel = null;
   let open = false;
   let activeIndex = -1;
+  let rowEls = [];
   let destroyed = false;
   const teardown = [];
 
@@ -101,9 +102,8 @@ export function createCustomSelect({ options = [], value = '', ariaLabel = '', p
   const setActiveIndex = (next) => {
     if (!panel) return;
     activeIndex = next;
-    const rows = [...panel.children];
-    rows.forEach((row, index) => row.classList.toggle('is-active', index === next));
-    const row = rows[next];
+    rowEls.forEach((row, index) => row.classList.toggle('is-active', index === next));
+    const row = rowEls[next];
     if (row) {
       el.setAttribute('aria-activedescendant', row.id);
       const top = row.offsetTop;
@@ -117,7 +117,13 @@ export function createCustomSelect({ options = [], value = '', ariaLabel = '', p
 
   const renderPanel = () => {
     clear(panel);
+    rowEls = [];
+    let lastGroup = null;
     list.forEach((option, index) => {
+      if (option.group && option.group !== lastGroup) {
+        lastGroup = option.group;
+        panel.appendChild(h('div', { cls: 'yd-picker-group', text: option.group }));
+      }
       const selected = option.value === current;
       const row = h(
         'div',
@@ -151,6 +157,7 @@ export function createCustomSelect({ options = [], value = '', ariaLabel = '', p
           choose(index);
         });
       }
+      rowEls.push(row);
       panel.appendChild(row);
     });
   };
@@ -253,8 +260,14 @@ export function createCustomSelect({ options = [], value = '', ariaLabel = '', p
     list = (Array.isArray(next) ? next : []).map((option) => ({
       value: String(option?.value ?? ''),
       label: String(option?.label ?? option?.value ?? ''),
+      group: option?.group ? String(option.group) : '',
       disabled: Boolean(option?.disabled),
     }));
+    el.dataset.options = JSON.stringify(list.map((option) => ({
+      value: option.value,
+      label: option.label,
+      disabled: option.disabled,
+    })));
     const wanted = preferred === undefined || preferred === null ? '' : String(preferred);
     const pick = list.find((option) => !option.disabled && option.value === wanted)
       || list.find((option) => !option.disabled)
@@ -304,11 +317,27 @@ export function createCustomSelect({ options = [], value = '', ariaLabel = '', p
     get isOpen() {
       return open;
     },
+    get disabled() {
+      return el.disabled;
+    },
+    set disabled(next) {
+      el.disabled = Boolean(next);
+      if (el.disabled) close();
+    },
     get options() {
       return list.map((option) => ({ ...option }));
     },
   };
 
+  // 让触发器在脚本与测试里也像旧版 select 一样能读/写 .value（同时仍写回 dataset.value 供桥接读取）。
+  Object.defineProperty(el, 'value', {
+    configurable: true,
+    enumerable: false,
+    get: () => current,
+    set: (next) => {
+      notice.value = next;
+    },
+  });
   setOptions(options, value);
   el.addEventListener('click', () => {
     if (destroyed) return;
