@@ -20,6 +20,10 @@ import {
   updatePassageMeta,
 } from './model.js';
 import { excerpt, h, passageRef, clear } from './ui.js';
+import { attachSourceSuggestions } from './source-suggest-ui.js';
+import { attachValueSuggestions } from './value-suggest-ui.js';
+import { createCustomSelect } from './custom-select.js';
+import { buildChapterSuggestions, buildWorkSuggestions } from './value-suggest.js';
 
 const NEW_EDITION = '__new_edition__';
 
@@ -56,22 +60,6 @@ function makeTextarea(value = '', options = {}) {
   });
   textarea.value = value ?? '';
   return textarea;
-}
-
-function makeSelect(options = [], selected = '', ariaLabel = '') {
-  const select = h('select', { cls: 'yd-select', attrs: { 'aria-label': ariaLabel || undefined } });
-  for (const option of options) {
-    const el = h('option', {
-      text: option.label,
-      attrs: {
-        value: option.value,
-        disabled: option.disabled || undefined,
-      },
-    });
-    select.appendChild(el);
-  }
-  select.value = selected;
-  return select;
 }
 
 function makeDatalist(id, values) {
@@ -143,6 +131,7 @@ export class FormModal extends Modal {
     this.submitBtn = null;
     this.submitLabel = '保存';
     this._submitting = false;
+    this.overlays = [];
   }
 
   onOpen() {
@@ -173,10 +162,47 @@ export class FormModal extends Modal {
       this.handleSubmit();
     });
     if (typeof this.afterBuild === 'function') this.afterBuild();
+    this.installOverlayEscapeGuard();
   }
 
   onClose() {
+    for (const controller of this.overlays.splice(0)) {
+      try {
+        controller?.destroy?.();
+      } catch {
+        // 清理单个浮层失败不阻止弹窗关闭
+      }
+    }
     this.contentEl.empty();
+  }
+
+  /** 把联想/建议/下拉控制器登记到弹窗：关闭时统一销毁，按 Esc 时优先收起。 */
+  registerOverlay(controller) {
+    if (controller) this.overlays.push(controller);
+    return controller;
+  }
+
+  /**
+   * Obsidian 的 Modal 在构造时就把 Escape 绑成了关闭弹窗。有浮层（出处联想、原典/篇目建议、自定义下拉）
+   * 开着时，把这层 Scope 的 Escape 换成先收起浮层、再走原来的关闭行为，避免输入到一半按 Esc 连弹窗带内容一起丢掉。
+   */
+  installOverlayEscapeGuard() {
+    const scope = this.scope;
+    const keys = scope && Array.isArray(scope.keys) ? scope.keys : null;
+    if (!keys || typeof scope.unregister !== 'function' || typeof scope.register !== 'function') return;
+    const binding = keys.find((entry) => entry && entry.key === 'Escape' && typeof entry.func === 'function');
+    if (!binding) return;
+    const original = binding.func;
+    scope.unregister(binding);
+    scope.register([], 'Escape', (event, ...rest) => {
+      const openOverlays = this.overlays.filter((controller) => controller && controller.isOpen);
+      if (openOverlays.length > 0) {
+        if (event && typeof event.preventDefault === 'function') event.preventDefault();
+        for (const controller of openOverlays) controller.close();
+        return false;
+      }
+      return original(event, ...rest);
+    });
   }
 
   field(label, control, options = {}) {
@@ -292,19 +318,27 @@ export class AddPassageModal extends FormModal {
 
   buildForm(form) {
     const data = this.plugin.data;
-    const listWorkId = `yd-works-${uid('l')}`;
-    const listChapterId = `yd-chapters-${uid('l')}`;
 
-    this.workInput = makeInput(this.initialWork, { placeholder: '如：道德经、性自命出', list: listWorkId, ariaLabel: '原典名称' });
-    this.chapterInput = makeInput(this.initialChapter, { placeholder: '如：第一章；短篇可直接填篇名', list: listChapterId, ariaLabel: '篇目' });
+    this.workInput = makeInput(this.initialWork, { placeholder: '如：道德经、性自命出', ariaLabel: '原典名称' });
+    this.chapterInput = makeInput(this.initialChapter, { placeholder: '如：第一章；短篇可直接填篇名', ariaLabel: '篇目' });
     this.sentenceInput = makeInput('1', { type: 'number', min: 1, step: 1, ariaLabel: '第几句' });
-    this.editionSelect = h('select', { cls: 'yd-select', attrs: { 'aria-label': '原典版本' } });
+    this.workSuggest = this.registerOverlay(attachValueSuggestions({
+      input: this.workInput,
+      getItems: () => buildWorkSuggestions(this.plugin.data),
+      ariaLabel: '已有原典',
+    }));
+    this.chapterSuggest = this.registerOverlay(attachValueSuggestions({
+      input: this.chapterInput,
+      getItems: () => buildChapterSuggestions(this.plugin.data, trimStr(this.workInput.value)),
+      ariaLabel: '已有篇目',
+    }));
+    this.editionSelect = this.registerOverlay(createCustomSelect({
+      ariaLabel: '原典版本',
+      onChange: () => this.toggleNewEdition(),
+    }));
     this.newNameInput = makeInput('', { placeholder: '新版本名称，如：王弼本', ariaLabel: '新版本名称' });
     this.newCitationInput = makeInput('', { placeholder: '如：中华书局，2011（可留空）', ariaLabel: '新版本出处信息' });
     this.textInput = makeTextarea('', { rows: 5, placeholder: '输入这一版本的原典原文…', ariaLabel: '原典原文' });
-
-    this.workList = makeDatalist(listWorkId, getWorks(data));
-    this.chapterList = makeDatalist(listChapterId, this.initialWork ? getChapters(data, this.initialWork) : []);
 
     form.appendChild(
       h(
@@ -315,9 +349,7 @@ export class AddPassageModal extends FormModal {
         this.field('第几句', this.sentenceInput, { required: true }),
       ),
     );
-    form.appendChild(this.workList);
-    form.appendChild(this.chapterList);
-    form.appendChild(this.field('原典版本', this.editionSelect, { required: true }));
+    form.appendChild(this.field('原典版本', this.editionSelect.el, { required: true }));
     this.newEditionFields = h(
       'div',
       { cls: 'yd-field-row' },
@@ -330,7 +362,6 @@ export class AddPassageModal extends FormModal {
     form.appendChild(hint);
 
     this.workInput.addEventListener('input', () => {
-      fillDatalist(this.chapterList, getChapters(data, trimStr(this.workInput.value)));
       this.refreshEditionOptions();
       this.autoNo = true;
       this.updateNumber();
@@ -342,7 +373,6 @@ export class AddPassageModal extends FormModal {
     this.sentenceInput.addEventListener('input', () => {
       this.autoNo = false;
     });
-    this.editionSelect.addEventListener('change', () => this.toggleNewEdition());
 
     this.refreshEditionOptions(this.initialEditionId);
     this.updateNumber();
@@ -352,18 +382,13 @@ export class AddPassageModal extends FormModal {
     const data = this.plugin.data;
     const work = trimStr(this.workInput.value);
     const { editions } = editionOptions(data, work);
-    clear(this.editionSelect);
-    for (const edition of editions) {
-      this.editionSelect.appendChild(
-        h('option', {
-          text: edition.citation ? `${edition.name}（${edition.citation}）` : edition.name,
-          attrs: { value: edition.id },
-        }),
-      );
-    }
-    this.editionSelect.appendChild(h('option', { text: '＋ 新建版本…', attrs: { value: NEW_EDITION } }));
+    const options = editions.map((edition) => ({
+      value: edition.id,
+      label: edition.citation ? `${edition.name}（${edition.citation}）` : edition.name,
+    }));
+    options.push({ value: NEW_EDITION, label: '＋ 新建版本…' });
     const preferred = editions.find((edition) => edition.id === preferredId);
-    this.editionSelect.value = preferred ? preferred.id : (editions[0]?.id || NEW_EDITION);
+    this.editionSelect.setOptions(options, preferred ? preferred.id : (editions[0]?.id || NEW_EDITION));
     this.toggleNewEdition();
   }
 
@@ -432,19 +457,22 @@ export class AddReadingModal extends FormModal {
 
     const allEditions = getEditions(data, passage.work);
     const unused = allEditions.filter((edition) => !passage.readings.some((reading) => reading.editionId === edition.id));
-    this.editionSelect = h('select', { cls: 'yd-select', attrs: { 'aria-label': '选择版本' } });
-    for (const edition of allEditions) {
+    const options = allEditions.map((edition) => {
       const used = passage.readings.some((reading) => reading.editionId === edition.id);
       const suffix = used ? '（本句已录入）' : '';
-      this.editionSelect.appendChild(
-        h('option', {
-          text: `${edition.name}${suffix}${edition.citation ? ` · ${edition.citation}` : ''}`,
-          attrs: { value: edition.id, disabled: used || undefined },
-        }),
-      );
-    }
-    this.editionSelect.appendChild(h('option', { text: '＋ 新建版本…', attrs: { value: NEW_EDITION } }));
-    this.editionSelect.value = unused[0]?.id || NEW_EDITION;
+      return {
+        value: edition.id,
+        label: `${edition.name}${suffix}${edition.citation ? ` · ${edition.citation}` : ''}`,
+        disabled: used,
+      };
+    });
+    options.push({ value: NEW_EDITION, label: '＋ 新建版本…' });
+    this.editionSelect = this.registerOverlay(createCustomSelect({
+      options,
+      value: unused[0]?.id || NEW_EDITION,
+      ariaLabel: '选择版本',
+      onChange: () => this.toggleNewEdition(),
+    }));
 
     this.newNameInput = makeInput('', { placeholder: '新版本名称，如：上博简本、王弼本', ariaLabel: '新版本名称' });
     this.newCitationInput = makeInput('', { placeholder: '如：上海古籍出版社，2001（可留空）', ariaLabel: '新版本出处信息' });
@@ -456,14 +484,13 @@ export class AddReadingModal extends FormModal {
       this.field('版本出处', this.newCitationInput, { hint: '整理者、出版信息或年份，可后补' }),
     );
 
-    form.appendChild(this.field('选择版本', this.editionSelect, {
+    form.appendChild(this.field('选择版本', this.editionSelect.el, {
       required: true,
       hint: unused.length === 0 ? '已有版本都已录入本句，可新建一个版本。' : '同一个版本在同一句下只能有一份原文。',
     }));
     form.appendChild(this.newEditionFields);
     form.appendChild(this.field('这一版本的原文', this.textInput, { required: true }));
 
-    this.editionSelect.addEventListener('change', () => this.toggleNewEdition());
     this.toggleNewEdition();
   }
 
@@ -512,10 +539,13 @@ export class EditPassageMetaModal extends FormModal {
       `《${passage.work}》· 第 ${passage.sentenceNo} 句`,
       passage.readings[0]?.text || '',
     ));
-    const chapterListId = `yd-chapters-${uid('l')}`;
-    this.chapterInput = makeInput(passage.chapter, { list: chapterListId, ariaLabel: '篇目' });
+    this.chapterInput = makeInput(passage.chapter, { ariaLabel: '篇目' });
     this.sentenceInput = makeInput(String(passage.sentenceNo), { type: 'number', min: 1, step: 1, ariaLabel: '第几句' });
-    form.appendChild(makeDatalist(chapterListId, getChapters(data, passage.work)));
+    this.chapterSuggest = this.registerOverlay(attachValueSuggestions({
+      input: this.chapterInput,
+      getItems: () => buildChapterSuggestions(this.plugin.data, this.passage.work),
+      ariaLabel: '已有篇目',
+    }));
     form.appendChild(
       h(
         'div',
@@ -570,22 +600,46 @@ export class BatchImportModal extends FormModal {
 
   buildForm(form) {
     const data = this.plugin.data;
-    const listWorkId = `yd-works-${uid('l')}`;
-    const listChapterId = `yd-chapters-${uid('l')}`;
 
-    this.workInput = makeInput(this.initialWork, { placeholder: '如：道德经、性自命出', list: listWorkId, ariaLabel: '原典名称' });
-    this.chapterInput = makeInput(this.initialChapter, { placeholder: '如：第一章；短篇可直接填篇名', list: listChapterId, ariaLabel: '篇目' });
-    this.editionSelect = h('select', { cls: 'yd-select', attrs: { 'aria-label': '原典版本' } });
+    this.workInput = makeInput(this.initialWork, { placeholder: '如：道德经、性自命出', ariaLabel: '原典名称' });
+    this.chapterInput = makeInput(this.initialChapter, { placeholder: '如：第一章；短篇可直接填篇名', ariaLabel: '篇目' });
+    this.workSuggest = this.registerOverlay(attachValueSuggestions({
+      input: this.workInput,
+      getItems: () => buildWorkSuggestions(this.plugin.data),
+      ariaLabel: '已有原典',
+    }));
+    this.chapterSuggest = this.registerOverlay(attachValueSuggestions({
+      input: this.chapterInput,
+      getItems: () => buildChapterSuggestions(this.plugin.data, trimStr(this.workInput.value)),
+      ariaLabel: '已有篇目',
+    }));
+    this.editionSelect = this.registerOverlay(createCustomSelect({
+      ariaLabel: '原典版本',
+      onChange: () => {
+        this.toggleNewEdition();
+        this.updatePreview();
+      },
+    }));
     this.newNameInput = makeInput('', { placeholder: '新版本名称，如：王弼本、上博简本', ariaLabel: '新版本名称' });
     this.newCitationInput = makeInput('', { placeholder: '如：中华书局，2011（可留空）', ariaLabel: '新版本出处信息' });
-    this.modeSelect = makeSelect([
+    this.modeSelect = this.registerOverlay(createCustomSelect({
+      options: [
       { value: 'append', label: '追加到篇末（自动接续编号）' },
       { value: 'merge', label: '合并到已有句（录入另一版本时用）' },
-    ], 'append', '导入方式');
-    this.splitSelect = makeSelect([
+      ],
+      value: 'append',
+      ariaLabel: '导入方式',
+      onChange: () => this.updateMode(),
+    }));
+    this.splitSelect = this.registerOverlay(createCustomSelect({
+      options: [
       { value: 'line', label: '每行一句（推荐：已分段的简文、章句）' },
       { value: 'auto', label: '自动按句末标点分句（。！？…）' },
-    ], 'line', '分句方式');
+      ],
+      value: 'line',
+      ariaLabel: '分句方式',
+      onChange: () => this.updatePreview(),
+    }));
     this.startNoInput = makeInput('1', { type: 'number', min: 1, step: 1, ariaLabel: '合并的起始句号' });
     this.overwriteInput = h('input', { attrs: { type: 'checkbox', 'aria-label': '覆盖已有版本' } });
     this.overwriteLabel = h('label', { cls: 'yd-checkbox' }, this.overwriteInput, h('span', { text: '若该句已有此版本，覆盖已有原文（默认跳过）' }));
@@ -604,10 +658,7 @@ export class BatchImportModal extends FormModal {
         this.field('篇目', this.chapterInput, { required: true }),
       ),
     );
-    form.appendChild(makeDatalist(listWorkId, getWorks(data)));
-    this.chapterList = makeDatalist(listChapterId, this.initialWork ? getChapters(data, this.initialWork) : []);
-    form.appendChild(this.chapterList);
-    form.appendChild(this.field('原典版本', this.editionSelect, {
+    form.appendChild(this.field('原典版本', this.editionSelect.el, {
       required: true,
       hint: '同一部原典可建多个版本；同一句的不同版本会自动对齐在同一张句卡里。',
     }));
@@ -622,8 +673,8 @@ export class BatchImportModal extends FormModal {
       h(
         'div',
         { cls: 'yd-field-row' },
-        this.field('导入方式', this.modeSelect),
-        this.field('分句方式', this.splitSelect),
+        this.field('导入方式', this.modeSelect.el),
+        this.field('分句方式', this.splitSelect.el),
       ),
     );
     this.mergeFields = h(
@@ -647,18 +698,11 @@ export class BatchImportModal extends FormModal {
     form.appendChild(previewField);
 
     this.workInput.addEventListener('input', () => {
-      fillDatalist(this.chapterList, getChapters(data, trimStr(this.workInput.value)));
       this.refreshEditionOptions();
       this.updatePreview();
     });
     this.chapterInput.addEventListener('input', () => this.updatePreview());
-    this.editionSelect.addEventListener('change', () => {
-      this.toggleNewEdition();
-      this.updatePreview();
-    });
     this.newNameInput.addEventListener('input', () => this.updatePreview());
-    this.modeSelect.addEventListener('change', () => this.updateMode());
-    this.splitSelect.addEventListener('change', () => this.updatePreview());
     this.startNoInput.addEventListener('input', () => this.updatePreview());
     this.overwriteInput.addEventListener('change', () => this.updatePreview());
     this.textInput.addEventListener('input', () => this.updatePreview());
@@ -670,18 +714,13 @@ export class BatchImportModal extends FormModal {
   refreshEditionOptions(preferredId = '') {
     const work = trimStr(this.workInput.value);
     const { editions } = editionOptions(this.plugin.data, work);
-    clear(this.editionSelect);
-    for (const edition of editions) {
-      this.editionSelect.appendChild(
-        h('option', {
-          text: edition.citation ? `${edition.name}（${edition.citation}）` : edition.name,
-          attrs: { value: edition.id },
-        }),
-      );
-    }
-    this.editionSelect.appendChild(h('option', { text: '＋ 新建版本…', attrs: { value: NEW_EDITION } }));
+    const options = editions.map((edition) => ({
+      value: edition.id,
+      label: edition.citation ? `${edition.name}（${edition.citation}）` : edition.name,
+    }));
+    options.push({ value: NEW_EDITION, label: '＋ 新建版本…' });
     const preferred = editions.find((edition) => edition.id === preferredId);
-    this.editionSelect.value = preferred ? preferred.id : (editions[0]?.id || NEW_EDITION);
+    this.editionSelect.setOptions(options, preferred ? preferred.id : (editions[0]?.id || NEW_EDITION));
     this.toggleNewEdition();
   }
 
@@ -848,16 +887,23 @@ export class AddCommentaryModal extends FormModal {
       form.appendChild(this.field('系于哪一句', this.passageSelect, { required: true }));
     }
 
-    const listAuthorId = `yd-authors-${uid('l')}`;
-    const authors = [...new Set(data.commentaries.map((item) => item.author).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh-Hans-CN'));
-    this.authorInput = makeInput('', { placeholder: '如：王弼、朱熹', list: listAuthorId, ariaLabel: '注者人名' });
+    this.authorInput = makeInput('', { placeholder: '如：王弼、朱熹', ariaLabel: '注者人名' });
     this.bookInput = makeInput('', { placeholder: '如：老子道德经注', ariaLabel: '书名' });
     this.publisherInput = makeInput('', { placeholder: '如：中华书局', ariaLabel: '出版社' });
     this.yearInput = makeInput('', { placeholder: '如：2011', ariaLabel: '出版时间（年）' });
     this.pageInput = makeInput('', { placeholder: '如：12 或 12–13', ariaLabel: '页码' });
     this.contentInput = makeTextarea('', { rows: 5, placeholder: '录入注文原文…', ariaLabel: '注文' });
 
-    form.appendChild(makeDatalist(listAuthorId, authors));
+    this.sourceSuggest = attachSourceSuggestions({
+      inputs: {
+        author: this.authorInput,
+        book: this.bookInput,
+        publisher: this.publisherInput,
+        year: this.yearInput,
+      },
+      getCommentaries: () => this.plugin.data.commentaries,
+    });
+    this.registerOverlay(this.sourceSuggest);
     form.appendChild(
       h(
         'div',
@@ -875,7 +921,7 @@ export class AddCommentaryModal extends FormModal {
         this.field('页码', this.pageInput),
       ),
     );
-    form.appendChild(h('div', { cls: 'yd-help', text: '书名、出版社、出版时间、页码可先留空，工作台会明确标为“待补”；同一句可连续添加多位学者的注。' }));
+    form.appendChild(h('div', { cls: 'yd-help', text: '输入注者、书名、出版社或出版时间时，下方会按已有注联想出处，点选候选项才填入，不会自动预填。书名、出版社、出版时间、页码可先留空，工作台会明确标为“待补”；同一句可连续添加多位学者的注。' }));
     form.appendChild(this.field('注文', this.contentInput, { required: true }));
   }
 

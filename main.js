@@ -1233,6 +1233,1187 @@ async function copyTextToClipboard(text2) {
   }
 }
 
+// src/source-suggest.js
+var SOURCE_FIELDS = ["author", "book", "publisher", "year"];
+var SOURCE_FIELD_LABELS = {
+  author: "注者",
+  book: "书名",
+  publisher: "出版社",
+  year: "出版时间"
+};
+var MAX_SUGGESTIONS = 8;
+var RECENT_SUGGESTION_LIMIT = 5;
+var KEY_SEP = "";
+function normalizeSourceValue(value) {
+  return String(value ?? "").normalize("NFKC").replace(/[\s\u3000]+/g, "").replace(/[《》〈〉]/g, "").toLowerCase();
+}
+function clean(value) {
+  return String(value ?? "").trim();
+}
+function displayBook(value) {
+  const book = clean(value);
+  if (book.length >= 2 && book.startsWith("《") && book.endsWith("》")) {
+    return book.slice(1, -1).trim();
+  }
+  return book;
+}
+function emptySingles() {
+  return {
+    author: /* @__PURE__ */ new Map(),
+    book: /* @__PURE__ */ new Map(),
+    publisher: /* @__PURE__ */ new Map(),
+    year: /* @__PURE__ */ new Map()
+  };
+}
+function parseUsageTime(value) {
+  if (typeof value !== "string" || !value.trim()) return 0;
+  const time = Date.parse(value);
+  return Number.isFinite(time) ? time : 0;
+}
+function addSingle(map, norm, value, order, usedAt) {
+  const existing = map.get(norm);
+  if (existing) {
+    existing.count += 1;
+    existing.order = order;
+    existing.value = value;
+    existing.usedAt = Math.max(existing.usedAt, usedAt);
+  } else {
+    map.set(norm, { norm, value, count: 1, order, usedAt });
+  }
+}
+function buildSourceIndex(commentaries = []) {
+  const combos = /* @__PURE__ */ new Map();
+  const singles = emptySingles();
+  let order = 0;
+  for (const commentary of Array.isArray(commentaries) ? commentaries : []) {
+    if (!commentary || typeof commentary !== "object") continue;
+    order += 1;
+    const values = {
+      author: clean(commentary.author),
+      book: displayBook(commentary.book),
+      publisher: clean(commentary.publisher),
+      year: clean(commentary.year)
+    };
+    const norms = {};
+    const usedAt = Math.max(parseUsageTime(commentary.updatedAt), parseUsageTime(commentary.createdAt));
+    for (const field of SOURCE_FIELDS) {
+      norms[field] = normalizeSourceValue(values[field]);
+      if (norms[field]) addSingle(singles[field], norms[field], values[field], order, usedAt);
+    }
+    if (!SOURCE_FIELDS.every((field) => norms[field])) continue;
+    const key = SOURCE_FIELDS.map((field) => norms[field]).join(KEY_SEP);
+    const existing = combos.get(key);
+    if (existing) {
+      existing.count += 1;
+      existing.order = order;
+      existing.values = values;
+    } else {
+      combos.set(key, { key, values, count: 1, order });
+    }
+  }
+  return { combos: [...combos.values()], singles };
+}
+function getRecentSourceValues(index, field, limit = RECENT_SUGGESTION_LIMIT) {
+  if (field !== "author" && field !== "book") return [];
+  const max = Number.isInteger(limit) && limit > 0 ? limit : RECENT_SUGGESTION_LIMIT;
+  const entries = [...index?.singles?.[field]?.values?.() || []];
+  entries.sort((a, b) => (b.usedAt || 0) - (a.usedAt || 0) || b.order - a.order);
+  return entries.slice(0, max).map((entry) => ({
+    kind: "single",
+    field,
+    value: entry.value,
+    count: entry.count,
+    order: entry.order,
+    usedAt: entry.usedAt || 0,
+    recent: true
+  }));
+}
+function getSourceSuggestions(index, { field, values = {} } = {}, options = {}) {
+  const limit = Number.isInteger(options.limit) && options.limit > 0 ? options.limit : MAX_SUGGESTIONS;
+  if (!SOURCE_FIELDS.includes(field)) return [];
+  const current = normalizeSourceValue(values[field]);
+  const others = {};
+  let hasOther = false;
+  for (const f of SOURCE_FIELDS) {
+    if (f === field) continue;
+    others[f] = normalizeSourceValue(values[f]);
+    if (others[f]) hasOther = true;
+  }
+  if (!current && !hasOther) {
+    return getRecentSourceValues(index, field);
+  }
+  const typedOf = (f) => f === field ? current : others[f];
+  const combos = [];
+  for (const combo of index?.combos || []) {
+    const norms = {};
+    let matches = true;
+    let score = 0;
+    for (const f of SOURCE_FIELDS) {
+      norms[f] = normalizeSourceValue(combo.values[f]);
+      const typed = typedOf(f);
+      if (!typed) continue;
+      const at = norms[f].indexOf(typed);
+      if (at === -1) {
+        matches = false;
+        break;
+      }
+      let quality = 1;
+      if (norms[f] === typed) quality = 3;
+      else if (at === 0) quality = 2;
+      score += quality * (f === field ? 2 : 1);
+    }
+    if (!matches) continue;
+    if (SOURCE_FIELDS.every((f) => typedOf(f) === norms[f])) continue;
+    combos.push({
+      kind: "combo",
+      key: combo.key,
+      values: { ...combo.values },
+      count: combo.count,
+      order: combo.order,
+      score
+    });
+  }
+  combos.sort((a, b) => b.score - a.score || b.count - a.count || b.order - a.order);
+  const topCombos = combos.slice(0, limit);
+  let singleItems = [];
+  if (!hasOther && current) {
+    const comboValues = new Set(combos.map((combo) => normalizeSourceValue(combo.values[field])));
+    singleItems = [];
+    for (const single of index?.singles?.[field]?.values?.() || []) {
+      if (single.norm === current) continue;
+      if (!single.norm.includes(current)) continue;
+      if (comboValues.has(single.norm)) continue;
+      let score = 1;
+      if (single.norm.startsWith(current)) score = 2;
+      singleItems.push({
+        kind: "single",
+        field,
+        value: single.value,
+        count: single.count,
+        order: single.order,
+        score
+      });
+    }
+    singleItems.sort(
+      (a, b) => b.score - a.score || b.count - a.count || a.value.localeCompare(b.value, "zh-Hans-CN")
+    );
+  }
+  return topCombos.concat(singleItems.slice(0, Math.max(0, limit - topCombos.length)));
+}
+
+// src/suggest-overlay.js
+var closers = /* @__PURE__ */ new Map();
+function setOverlayCloser(kind, closer) {
+  closers.set(kind, closer);
+}
+function closeOtherOverlays(kind) {
+  for (const [name, closer] of closers) {
+    if (name === kind) continue;
+    try {
+      if (typeof closer === "function") closer();
+    } catch {
+    }
+  }
+}
+
+// src/source-suggest-ui.js
+var panelSeq = 0;
+var activeSuggestions = null;
+setOverlayCloser("source", () => {
+  if (activeSuggestions?.isOpen) activeSuggestions.close();
+});
+function attachSourceSuggestions(options = {}) {
+  const { inputs = {}, getCommentaries, limit } = options;
+  const first = SOURCE_FIELDS.map((field) => inputs[field]).find(Boolean);
+  const doc = options.document || (first ? first.ownerDocument : typeof document !== "undefined" ? document : null);
+  if (!doc) throw new Error("无法确定出处联想面板所在的文档");
+  const win = options.window || doc.defaultView || window;
+  if (typeof activeSuggestions?.destroy === "function") activeSuggestions.destroy();
+  const index = buildSourceIndex(typeof getCommentaries === "function" ? getCommentaries() : []);
+  const panelId = `yd-suggest-${++panelSeq}`;
+  let panel = null;
+  let destroyed = false;
+  let open = false;
+  let active = "";
+  let items = [];
+  let activeIndex = -1;
+  let applying = false;
+  let composing = false;
+  const teardown = [];
+  const readValues = () => {
+    const values = {};
+    for (const field of SOURCE_FIELDS) values[field] = inputs[field]?.value ?? "";
+    return values;
+  };
+  const close = () => {
+    open = false;
+    activeIndex = -1;
+    items = [];
+    if (panel) {
+      panel.classList.remove("is-open");
+      panel.removeAttribute("data-field");
+      clear(panel);
+    }
+    for (const field of SOURCE_FIELDS) {
+      const input = inputs[field];
+      if (!input) continue;
+      input.setAttribute("aria-expanded", "false");
+      input.removeAttribute("aria-activedescendant");
+    }
+  };
+  const position = () => {
+    if (!open || !panel || !active) return;
+    const input = inputs[active];
+    if (!input || !input.isConnected) {
+      close();
+      return;
+    }
+    const rect = input.getBoundingClientRect();
+    const viewportW = win.innerWidth || doc.documentElement.clientWidth || 1024;
+    const viewportH = win.innerHeight || doc.documentElement.clientHeight || 768;
+    if (rect.width === 0 && rect.height === 0 || rect.bottom <= 0 || rect.top >= viewportH) {
+      close();
+      return;
+    }
+    const gap = 4;
+    const margin = 8;
+    const width = Math.min(Math.max(rect.width, 420), viewportW - margin * 2);
+    let left = rect.left;
+    if (left + width > viewportW - margin) left = rect.right - width;
+    if (left < margin) left = margin;
+    panel.style.width = `${Math.round(width)}px`;
+    panel.style.left = `${Math.round(left)}px`;
+    panel.style.maxHeight = `${Math.min(280, Math.max(96, viewportH - margin * 2))}px`;
+    panel.style.top = `${Math.round(rect.bottom + gap)}px`;
+    const height = panel.offsetHeight;
+    let top = rect.bottom + gap;
+    if (top + height > viewportH - margin) {
+      const above = rect.top - gap - height;
+      if (above >= margin) top = above;
+      else top = Math.max(margin, viewportH - margin - height);
+    }
+    panel.style.top = `${Math.round(top)}px`;
+  };
+  const setActiveIndex = (next) => {
+    if (!panel) return;
+    activeIndex = next;
+    const rows = [...panel.children];
+    rows.forEach((row2, i) => {
+      const on = i === next;
+      row2.classList.toggle("is-active", on);
+      row2.setAttribute("aria-selected", on ? "true" : "false");
+    });
+    const input = inputs[active];
+    if (input) {
+      if (next >= 0 && rows[next]) input.setAttribute("aria-activedescendant", rows[next].id);
+      else input.removeAttribute("aria-activedescendant");
+    }
+    const row = rows[next];
+    if (row) {
+      const top = row.offsetTop;
+      const bottom = top + row.offsetHeight;
+      if (top < panel.scrollTop) panel.scrollTop = top;
+      else if (bottom > panel.scrollTop + panel.clientHeight) panel.scrollTop = bottom - panel.clientHeight;
+    }
+  };
+  const writeValue = (input, value) => {
+    if (!input || input.value === value) return;
+    input.value = value;
+    input.dispatchEvent(new win.Event("input", { bubbles: true }));
+  };
+  const choose = (index2) => {
+    const item = items[index2];
+    if (!item || destroyed) return;
+    applying = true;
+    try {
+      if (item.kind === "combo") {
+        for (const field of SOURCE_FIELDS) writeValue(inputs[field], item.values[field]);
+      } else {
+        writeValue(inputs[item.field], item.value);
+      }
+    } finally {
+      applying = false;
+    }
+    if (item.kind === "single" && (item.field === "author" || item.field === "book")) {
+      active = item.field;
+      refresh();
+      if (open && items.length > 0) return;
+    }
+    close();
+  };
+  const makeComboRow = (item, i) => {
+    const row = h(
+      "div",
+      {
+        cls: "yd-suggest-item is-combo",
+        attrs: {
+          role: "option",
+          id: `${panelId}-opt-${i}`,
+          "aria-selected": "false",
+          "data-kind": "combo",
+          "data-author": item.values.author,
+          "data-book": item.values.book,
+          "data-publisher": item.values.publisher,
+          "data-year": item.values.year,
+          "data-index": i
+        }
+      },
+      h(
+        "div",
+        { cls: "yd-suggest-body" },
+        h(
+          "div",
+          { cls: "yd-suggest-main" },
+          h("span", { cls: "yd-suggest-author", text: item.values.author }),
+          h("span", { cls: "yd-suggest-sep", text: "·", attrs: { "aria-hidden": "true" } }),
+          h("span", { cls: "yd-suggest-book", text: `《${item.values.book}》` })
+        ),
+        h(
+          "div",
+          { cls: "yd-suggest-sub" },
+          h("span", { cls: "yd-suggest-publisher", text: item.values.publisher }),
+          h("span", { cls: "yd-suggest-sep", text: "·", attrs: { "aria-hidden": "true" } }),
+          h("span", { cls: "yd-suggest-year", text: item.values.year }),
+          item.count > 1 ? h("span", { cls: "yd-suggest-count", text: `用过 ${item.count} 次` }) : null
+        )
+      )
+    );
+    return row;
+  };
+  const makeSingleRow = (item, i) => {
+    const label = SOURCE_FIELD_LABELS[item.field] || item.field;
+    const valueText = item.field === "book" ? `《${item.value}》` : item.value;
+    const isRecent = item.recent === true;
+    const kindLabel = isRecent ? `最近使用 · 仅填${label}` : `仅填${label}`;
+    return h(
+      "div",
+      {
+        cls: "yd-suggest-item is-single",
+        attrs: {
+          role: "option",
+          id: `${panelId}-opt-${i}`,
+          "aria-selected": "false",
+          "data-kind": "single",
+          "data-field": item.field,
+          "data-value": item.value,
+          "data-recent": isRecent ? "true" : void 0,
+          "data-index": i,
+          "aria-label": `${item.value}，${isRecent ? "最近使用，" : ""}仅填${label}`
+        }
+      },
+      h("span", { cls: "yd-suggest-single-value", text: valueText }),
+      h("span", { cls: "yd-suggest-kind", text: kindLabel })
+    );
+  };
+  const renderPanel = () => {
+    clear(panel);
+    items.forEach((item, i) => {
+      const row = item.kind === "combo" ? makeComboRow(item, i) : makeSingleRow(item, i);
+      row.addEventListener("mousemove", () => {
+        if (activeIndex !== i) setActiveIndex(i);
+      });
+      row.addEventListener("click", (event) => {
+        event.preventDefault();
+        choose(i);
+      });
+      panel.appendChild(row);
+    });
+    if (items.some((item) => item.kind === "combo") && items.some((item) => item.kind === "single")) {
+      const firstSingle = items.findIndex((item) => item.kind === "single");
+      if (firstSingle > 0) panel.children[firstSingle]?.classList.add("has-divider");
+    }
+  };
+  const refresh = () => {
+    if (destroyed || !active || !panel) return;
+    const input = inputs[active];
+    if (!input || !input.isConnected || input.disabled || input.readOnly) {
+      close();
+      return;
+    }
+    const next = getSourceSuggestions(index, { field: active, values: readValues() }, limit ? { limit } : void 0);
+    if (next.length === 0) {
+      close();
+      return;
+    }
+    closeOtherOverlays("source");
+    items = next;
+    open = true;
+    activeIndex = -1;
+    panel.dataset.field = active;
+    panel.classList.add("is-open");
+    renderPanel();
+    for (const field of SOURCE_FIELDS) {
+      const other = inputs[field];
+      if (other) other.setAttribute("aria-expanded", field === active ? "true" : "false");
+    }
+    input.removeAttribute("aria-activedescendant");
+    position();
+  };
+  const makeKeyDown = (fieldName) => (event) => {
+    if (destroyed || event.isComposing || event.keyCode === 229) return;
+    if (active !== fieldName) return;
+    if (!open) {
+      if (event.key === "ArrowDown") {
+        refresh();
+        if (open && items.length > 0) {
+          event.preventDefault();
+          event.stopPropagation();
+          setActiveIndex(0);
+        }
+      }
+      return;
+    }
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      event.stopPropagation();
+      setActiveIndex((activeIndex + 1) % items.length);
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      event.stopPropagation();
+      setActiveIndex(activeIndex <= 0 ? items.length - 1 : activeIndex - 1);
+    } else if (event.key === "Enter") {
+      if (activeIndex >= 0 && !event.ctrlKey && !event.metaKey) {
+        event.preventDefault();
+        event.stopPropagation();
+        choose(activeIndex);
+      }
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      close();
+    } else if (event.key === "Tab") {
+      close();
+    }
+  };
+  if (doc.body) {
+    panel = h("div", {
+      cls: "yd-suggest-panel",
+      attrs: { id: panelId, role: "listbox", "aria-label": "已有出处联想" }
+    });
+    doc.body.appendChild(panel);
+    const onPanelPointerDown = (event) => event.preventDefault();
+    const onPanelMouseDown = (event) => event.preventDefault();
+    panel.addEventListener("pointerdown", onPanelPointerDown);
+    panel.addEventListener("mousedown", onPanelMouseDown);
+    teardown.push(() => panel.remove());
+  }
+  for (const fieldName of SOURCE_FIELDS) {
+    const input = inputs[fieldName];
+    if (!input) continue;
+    input.setAttribute("aria-autocomplete", "list");
+    input.setAttribute("aria-controls", panelId);
+    input.setAttribute("aria-expanded", "false");
+    input.setAttribute("autocomplete", "off");
+    const handlers = {
+      focus: () => {
+        if (destroyed) return;
+        active = fieldName;
+        refresh();
+      },
+      input: () => {
+        if (destroyed || applying || composing) return;
+        active = fieldName;
+        refresh();
+      },
+      compositionstart: () => {
+        if (destroyed) return;
+        composing = true;
+        active = fieldName;
+        close();
+      },
+      compositionend: () => {
+        if (destroyed) return;
+        composing = false;
+        active = fieldName;
+        refresh();
+      },
+      keydown: makeKeyDown(fieldName),
+      focusout: () => {
+        win.setTimeout(() => {
+          if (destroyed || !open) return;
+          const focused = doc.activeElement;
+          if (focused && SOURCE_FIELDS.some((name) => inputs[name] === focused)) return;
+          close();
+        }, 0);
+      }
+    };
+    for (const [name, handler] of Object.entries(handlers)) {
+      input.addEventListener(name, handler);
+      teardown.push(() => input.removeEventListener(name, handler));
+    }
+  }
+  const onDocPointerDown = (event) => {
+    if (!open || !panel) return;
+    const target = event.target;
+    if (target && panel.contains(target)) return;
+    if (target && SOURCE_FIELDS.some((name) => inputs[name] && (inputs[name] === target || inputs[name].contains?.(target)))) return;
+    close();
+  };
+  const onViewportChange = () => {
+    if (open) position();
+  };
+  doc.addEventListener("pointerdown", onDocPointerDown, true);
+  win.addEventListener("scroll", onViewportChange, true);
+  win.addEventListener("resize", onViewportChange);
+  teardown.push(() => doc.removeEventListener("pointerdown", onDocPointerDown, true));
+  teardown.push(() => win.removeEventListener("scroll", onViewportChange, true));
+  teardown.push(() => win.removeEventListener("resize", onViewportChange));
+  const notice = {
+    refresh: () => {
+      if (active) refresh();
+    },
+    close,
+    destroy: () => {
+      if (destroyed) return;
+      destroyed = true;
+      close();
+      for (const off of teardown.splice(0)) {
+        try {
+          off();
+        } catch {
+        }
+      }
+      if (activeSuggestions === notice) activeSuggestions = null;
+    },
+    get open() {
+      return open;
+    },
+    get isOpen() {
+      return open;
+    },
+    get items() {
+      return items;
+    }
+  };
+  activeSuggestions = notice;
+  return notice;
+}
+
+// src/value-suggest.js
+function normalizeSuggestText(value) {
+  return String(value ?? "").normalize("NFKC").replace(/[\s\u3000]+/g, "").toLowerCase();
+}
+function filterValueSuggestions(items = [], query = "") {
+  const list = Array.isArray(items) ? items : [];
+  const q = normalizeSuggestText(query);
+  if (!q) return list.slice();
+  const prefix = [];
+  const middle = [];
+  for (const item of list) {
+    if (!item || item.value === void 0) continue;
+    const norm = normalizeSuggestText(item.value);
+    const at = norm.indexOf(q);
+    if (at === -1) continue;
+    if (norm === q) continue;
+    if (at === 0) prefix.push(item);
+    else middle.push(item);
+  }
+  return prefix.concat(middle);
+}
+function buildWorkSuggestions(data) {
+  const counts = /* @__PURE__ */ new Map();
+  for (const passage of data?.passages || []) {
+    if (!passage?.work) continue;
+    counts.set(passage.work, (counts.get(passage.work) || 0) + 1);
+  }
+  let compare;
+  try {
+    const collator2 = new Intl.Collator("zh-Hans-CN");
+    compare = (a, b) => collator2.compare(a, b);
+  } catch {
+    compare = (a, b) => a.localeCompare(b);
+  }
+  return [...counts.keys()].sort(compare).map((work) => ({
+    value: work,
+    meta: `已有原典 · ${counts.get(work)} 句`
+  }));
+}
+function buildChapterSuggestions(data, work = "") {
+  const counts = /* @__PURE__ */ new Map();
+  for (const passage of data?.passages || []) {
+    if (!passage?.chapter) continue;
+    if (work && passage.work !== work) continue;
+    counts.set(passage.chapter, (counts.get(passage.chapter) || 0) + 1);
+  }
+  return [...counts.entries()].map(([chapter, count]) => ({
+    value: chapter,
+    meta: `已有篇目 · ${count} 句`
+  }));
+}
+
+// src/value-suggest-ui.js
+var panelSeq2 = 0;
+var activeValueSuggestions = null;
+setOverlayCloser("value", () => {
+  if (activeValueSuggestions?.isOpen) activeValueSuggestions.close();
+});
+function attachValueSuggestions({ input, getItems, ariaLabel = "已有内容" } = {}) {
+  if (!input) throw new Error("attachValueSuggestions 需要一个输入框");
+  const doc = input.ownerDocument;
+  const win = doc.defaultView || window;
+  const panelId = `yd-value-suggest-${++panelSeq2}`;
+  let panel = null;
+  let destroyed = false;
+  let open = false;
+  let items = [];
+  let activeIndex = -1;
+  let applying = false;
+  let composing = false;
+  const teardown = [];
+  const readItems = () => filterValueSuggestions(typeof getItems === "function" ? getItems() : [], input.value);
+  const close = () => {
+    open = false;
+    activeIndex = -1;
+    items = [];
+    if (panel) {
+      panel.classList.remove("is-open");
+      clear(panel);
+    }
+    input.setAttribute("aria-expanded", "false");
+    input.removeAttribute("aria-activedescendant");
+    if (activeValueSuggestions === notice) activeValueSuggestions = null;
+  };
+  const position = () => {
+    if (!open || !panel) return;
+    if (!input.isConnected) {
+      close();
+      return;
+    }
+    const rect = input.getBoundingClientRect();
+    const viewportW = win.innerWidth || doc.documentElement.clientWidth || 1024;
+    const viewportH = win.innerHeight || doc.documentElement.clientHeight || 768;
+    if (rect.width === 0 && rect.height === 0 || rect.bottom <= 0 || rect.top >= viewportH) {
+      close();
+      return;
+    }
+    const gap = 4;
+    const margin = 8;
+    const width = Math.min(Math.max(rect.width, 280), viewportW - margin * 2);
+    let left = rect.left;
+    if (left + width > viewportW - margin) left = rect.right - width;
+    if (left < margin) left = margin;
+    panel.style.width = `${Math.round(width)}px`;
+    panel.style.left = `${Math.round(left)}px`;
+    panel.style.maxHeight = `${Math.min(280, Math.max(96, viewportH - margin * 2))}px`;
+    panel.style.top = `${Math.round(rect.bottom + gap)}px`;
+    const height = panel.offsetHeight;
+    let top = rect.bottom + gap;
+    if (top + height > viewportH - margin) {
+      const above = rect.top - gap - height;
+      if (above >= margin) top = above;
+      else top = Math.max(margin, viewportH - margin - height);
+    }
+    panel.style.top = `${Math.round(top)}px`;
+  };
+  const setActiveIndex = (next) => {
+    if (!panel) return;
+    activeIndex = next;
+    const rows = [...panel.children];
+    rows.forEach((row2, index) => {
+      const on = index === next;
+      row2.classList.toggle("is-active", on);
+      row2.setAttribute("aria-selected", on ? "true" : "false");
+    });
+    if (next >= 0 && rows[next]) input.setAttribute("aria-activedescendant", rows[next].id);
+    else input.removeAttribute("aria-activedescendant");
+    const row = rows[next];
+    if (row) {
+      const top = row.offsetTop;
+      const bottom = top + row.offsetHeight;
+      if (top < panel.scrollTop) panel.scrollTop = top;
+      else if (bottom > panel.scrollTop + panel.clientHeight) panel.scrollTop = bottom - panel.clientHeight;
+    }
+  };
+  const choose = (index) => {
+    const item = items[index];
+    if (!item || destroyed) return;
+    applying = true;
+    try {
+      if (input.value !== item.value) {
+        input.value = item.value;
+        input.dispatchEvent(new win.Event("input", { bubbles: true }));
+      }
+    } finally {
+      applying = false;
+    }
+    close();
+  };
+  const renderRows = () => {
+    clear(panel);
+    items.forEach((item, index) => {
+      const row = h(
+        "div",
+        {
+          cls: ["yd-suggest-item", "is-single", "yd-value-suggest-item"],
+          attrs: {
+            role: "option",
+            id: `${panelId}-opt-${index}`,
+            "data-index": index,
+            "data-value": item.value,
+            "aria-selected": "false"
+          }
+        },
+        h("span", { cls: "yd-suggest-single-value", text: item.value }),
+        item.meta ? h("span", { cls: "yd-suggest-kind", text: item.meta }) : null
+      );
+      row.addEventListener("mousemove", () => {
+        if (activeIndex !== index) setActiveIndex(index);
+      });
+      row.addEventListener("click", (event) => {
+        event.preventDefault();
+        choose(index);
+      });
+      panel.appendChild(row);
+    });
+  };
+  const refresh = () => {
+    if (destroyed || !panel) return;
+    if (!input.isConnected || input.disabled || input.readOnly) {
+      close();
+      return;
+    }
+    const next = readItems();
+    if (next.length === 0) {
+      close();
+      return;
+    }
+    if (activeValueSuggestions && activeValueSuggestions !== notice) activeValueSuggestions.close();
+    closeOtherOverlays("value");
+    items = next;
+    activeIndex = -1;
+    open = true;
+    activeValueSuggestions = notice;
+    renderRows();
+    panel.classList.add("is-open");
+    input.setAttribute("aria-expanded", "true");
+    input.removeAttribute("aria-activedescendant");
+    position();
+  };
+  const onKeyDown = (event) => {
+    if (destroyed || event.isComposing || event.keyCode === 229) return;
+    if (!open) {
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        refresh();
+        if (open && items.length > 0) {
+          event.preventDefault();
+          event.stopPropagation();
+          setActiveIndex(event.key === "ArrowUp" ? items.length - 1 : 0);
+        }
+      }
+      return;
+    }
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      event.stopPropagation();
+      setActiveIndex((activeIndex + 1) % items.length);
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      event.stopPropagation();
+      setActiveIndex(activeIndex <= 0 ? items.length - 1 : activeIndex - 1);
+    } else if (event.key === "Enter") {
+      if (activeIndex >= 0 && !event.ctrlKey && !event.metaKey) {
+        event.preventDefault();
+        event.stopPropagation();
+        choose(activeIndex);
+      }
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      close();
+    } else if (event.key === "Tab") {
+      close();
+    }
+  };
+  if (doc.body) {
+    panel = h("div", {
+      cls: "yd-suggest-panel",
+      attrs: { id: panelId, role: "listbox", "aria-label": ariaLabel }
+    });
+    panel.dataset.suggest = "value";
+    doc.body.appendChild(panel);
+    const prevent = (event) => event.preventDefault();
+    panel.addEventListener("pointerdown", prevent);
+    panel.addEventListener("mousedown", prevent);
+    teardown.push(() => panel.remove());
+  }
+  input.removeAttribute("list");
+  input.setAttribute("aria-autocomplete", "list");
+  input.setAttribute("aria-controls", panelId);
+  input.setAttribute("aria-expanded", "false");
+  input.setAttribute("autocomplete", "off");
+  const handlers = {
+    focus: () => {
+      if (destroyed) return;
+      refresh();
+    },
+    input: () => {
+      if (destroyed || applying || composing) return;
+      refresh();
+    },
+    compositionstart: () => {
+      if (destroyed) return;
+      composing = true;
+      close();
+    },
+    compositionend: () => {
+      if (destroyed) return;
+      composing = false;
+      refresh();
+    },
+    keydown: onKeyDown,
+    focusout: () => {
+      win.setTimeout(() => {
+        if (destroyed || !open) return;
+        if (doc.activeElement === input) return;
+        close();
+      }, 0);
+    }
+  };
+  for (const [name, handler] of Object.entries(handlers)) {
+    input.addEventListener(name, handler);
+    teardown.push(() => input.removeEventListener(name, handler));
+  }
+  const onDocPointerDown = (event) => {
+    if (!open || !panel) return;
+    const target = event.target;
+    if (target && (panel.contains(target) || target === input || input.contains?.(target))) return;
+    close();
+  };
+  const onViewportChange = () => {
+    if (open) position();
+  };
+  doc.addEventListener("pointerdown", onDocPointerDown, true);
+  win.addEventListener("scroll", onViewportChange, true);
+  win.addEventListener("resize", onViewportChange);
+  teardown.push(() => doc.removeEventListener("pointerdown", onDocPointerDown, true));
+  teardown.push(() => win.removeEventListener("scroll", onViewportChange, true));
+  teardown.push(() => win.removeEventListener("resize", onViewportChange));
+  const notice = {
+    refresh: () => {
+      if (doc.activeElement === input) refresh();
+    },
+    close,
+    destroy: () => {
+      if (destroyed) return;
+      destroyed = true;
+      close();
+      for (const off of teardown.splice(0)) {
+        try {
+          off();
+        } catch {
+        }
+      }
+    },
+    get isOpen() {
+      return open;
+    },
+    get items() {
+      return items;
+    }
+  };
+  return notice;
+}
+
+// src/custom-select.js
+var pickerSeq = 0;
+var activePicker = null;
+setOverlayCloser("picker", () => {
+  if (activePicker?.isOpen) activePicker.close();
+});
+function createCustomSelect({ options = [], value = "", ariaLabel = "", placeholder = "请选择", onChange = null } = {}) {
+  const el = h("button", {
+    cls: "yd-select-trigger",
+    attrs: {
+      type: "button",
+      role: "combobox",
+      "aria-haspopup": "listbox",
+      "aria-expanded": "false",
+      "aria-label": ariaLabel || void 0
+    }
+  });
+  const valueEl = h("span", { cls: "yd-select-trigger-value" });
+  el.appendChild(valueEl);
+  el.appendChild(icon("chevron-down", "yd-select-chevron"));
+  const doc = el.ownerDocument;
+  const win = doc.defaultView || window;
+  const panelId = `yd-picker-${++pickerSeq}`;
+  el.setAttribute("aria-controls", panelId);
+  let list = [];
+  let current = "";
+  let panel = null;
+  let open = false;
+  let activeIndex = -1;
+  let destroyed = false;
+  const teardown = [];
+  const syncTrigger = () => {
+    const selected = list.find((option) => option.value === current);
+    valueEl.textContent = selected ? selected.label : placeholder;
+    el.dataset.value = current;
+    el.classList.toggle("is-placeholder", !selected);
+  };
+  const ensurePanel = () => {
+    if (panel) return;
+    panel = h("div", {
+      cls: "yd-suggest-panel yd-picker-panel",
+      attrs: { id: panelId, role: "listbox", "aria-label": ariaLabel || "选项" }
+    });
+    panel.dataset.picker = "select";
+    doc.body.appendChild(panel);
+    const prevent = (event) => event.preventDefault();
+    panel.addEventListener("pointerdown", prevent);
+    panel.addEventListener("mousedown", prevent);
+  };
+  const position = () => {
+    if (!open || !panel) return;
+    if (!el.isConnected) {
+      close();
+      return;
+    }
+    const rect = el.getBoundingClientRect();
+    const viewportW = win.innerWidth || doc.documentElement.clientWidth || 1024;
+    const viewportH = win.innerHeight || doc.documentElement.clientHeight || 768;
+    if (rect.width === 0 && rect.height === 0 || rect.bottom <= 0 || rect.top >= viewportH) {
+      close();
+      return;
+    }
+    const gap = 4;
+    const margin = 8;
+    const width = Math.min(Math.max(rect.width, 260), viewportW - margin * 2);
+    let left = rect.left;
+    if (left + width > viewportW - margin) left = rect.right - width;
+    if (left < margin) left = margin;
+    panel.style.width = `${Math.round(width)}px`;
+    panel.style.left = `${Math.round(left)}px`;
+    panel.style.maxHeight = `${Math.min(300, Math.max(96, viewportH - margin * 2))}px`;
+    panel.style.top = `${Math.round(rect.bottom + gap)}px`;
+    const height = panel.offsetHeight;
+    let top = rect.bottom + gap;
+    if (top + height > viewportH - margin) {
+      const above = rect.top - gap - height;
+      if (above >= margin) top = above;
+      else top = Math.max(margin, viewportH - margin - height);
+    }
+    panel.style.top = `${Math.round(top)}px`;
+  };
+  const setActiveIndex = (next) => {
+    if (!panel) return;
+    activeIndex = next;
+    const rows = [...panel.children];
+    rows.forEach((row2, index) => row2.classList.toggle("is-active", index === next));
+    const row = rows[next];
+    if (row) {
+      el.setAttribute("aria-activedescendant", row.id);
+      const top = row.offsetTop;
+      const bottom = top + row.offsetHeight;
+      if (top < panel.scrollTop) panel.scrollTop = top;
+      else if (bottom > panel.scrollTop + panel.clientHeight) panel.scrollTop = bottom - panel.clientHeight;
+    } else {
+      el.removeAttribute("aria-activedescendant");
+    }
+  };
+  const renderPanel = () => {
+    clear(panel);
+    list.forEach((option, index) => {
+      const selected = option.value === current;
+      const row = h(
+        "div",
+        {
+          cls: [
+            "yd-suggest-item",
+            "is-single",
+            "yd-picker-item",
+            selected && "is-selected",
+            option.disabled && "is-disabled"
+          ],
+          attrs: {
+            role: "option",
+            id: `${panelId}-opt-${index}`,
+            "data-index": index,
+            "data-value": option.value,
+            "data-disabled": option.disabled ? "true" : void 0,
+            "aria-selected": selected ? "true" : "false",
+            "aria-disabled": option.disabled ? "true" : void 0
+          }
+        },
+        h("span", { cls: "yd-suggest-single-value", text: option.label }),
+        selected ? icon("check", "yd-picker-check") : null
+      );
+      if (!option.disabled) {
+        row.addEventListener("mousemove", () => {
+          if (activeIndex !== index) setActiveIndex(index);
+        });
+        row.addEventListener("click", (event) => {
+          event.preventDefault();
+          choose(index);
+        });
+      }
+      panel.appendChild(row);
+    });
+  };
+  const close = () => {
+    open = false;
+    activeIndex = -1;
+    if (panel) {
+      panel.classList.remove("is-open");
+      clear(panel);
+    }
+    el.setAttribute("aria-expanded", "false");
+    el.removeAttribute("aria-activedescendant");
+    if (activePicker === notice) activePicker = null;
+  };
+  const choose = (index) => {
+    const option = list[index];
+    if (!option || option.disabled || destroyed) return;
+    const changed = option.value !== current;
+    current = option.value;
+    syncTrigger();
+    close();
+    if (changed && typeof onChange === "function") onChange(current, { ...option });
+  };
+  const openPanel = (initial = "current") => {
+    if (open || destroyed || !el.isConnected || el.disabled) return;
+    if (list.length === 0) return;
+    ensurePanel();
+    closeOtherOverlays("picker");
+    if (activePicker && activePicker !== notice) activePicker.close();
+    let index = -1;
+    if (initial === "last") {
+      for (let i = list.length - 1; i >= 0; i -= 1) {
+        if (!list[i].disabled) {
+          index = i;
+          break;
+        }
+      }
+    } else {
+      index = list.findIndex((option) => !option.disabled && option.value === current);
+      if (index < 0) index = list.findIndex((option) => !option.disabled);
+    }
+    if (index < 0) return;
+    renderPanel();
+    open = true;
+    activePicker = notice;
+    panel.classList.add("is-open");
+    el.setAttribute("aria-expanded", "true");
+    setActiveIndex(index);
+    position();
+  };
+  const move = (step) => {
+    if (list.length === 0) return;
+    let index = activeIndex;
+    for (let tries = 0; tries < list.length; tries += 1) {
+      index = (index + step + list.length) % list.length;
+      if (!list[index].disabled) {
+        setActiveIndex(index);
+        return;
+      }
+    }
+  };
+  const onKeyDown = (event) => {
+    if (destroyed || event.isComposing || event.keyCode === 229) return;
+    if (!open) {
+      if (event.key === "ArrowDown" || event.key === "ArrowUp" || event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        event.stopPropagation();
+        openPanel(event.key === "ArrowUp" ? "last" : "current");
+      }
+      return;
+    }
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      event.stopPropagation();
+      move(1);
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      event.stopPropagation();
+      move(-1);
+    } else if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      event.stopPropagation();
+      choose(activeIndex);
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      close();
+    } else if (event.key === "Tab") {
+      close();
+    }
+  };
+  const setOptions = (next = [], preferred) => {
+    if (open) close();
+    list = (Array.isArray(next) ? next : []).map((option) => ({
+      value: String(option?.value ?? ""),
+      label: String(option?.label ?? option?.value ?? ""),
+      disabled: Boolean(option?.disabled)
+    }));
+    const wanted = preferred === void 0 || preferred === null ? "" : String(preferred);
+    const pick = list.find((option) => !option.disabled && option.value === wanted) || list.find((option) => !option.disabled) || null;
+    current = pick ? pick.value : "";
+    syncTrigger();
+  };
+  const onDocPointerDown = (event) => {
+    if (!open || !panel) return;
+    const target = event.target;
+    if (target && (panel.contains(target) || target === el || el.contains?.(target))) return;
+    close();
+  };
+  const onViewportChange = () => {
+    if (open) position();
+  };
+  const notice = {
+    el,
+    get value() {
+      return current;
+    },
+    set value(next) {
+      const wanted = String(next ?? "");
+      const option = list.find((item) => item.value === wanted);
+      if (open) close();
+      current = option ? option.value : "";
+      syncTrigger();
+    },
+    setOptions,
+    open: () => openPanel("current"),
+    close,
+    destroy: () => {
+      if (destroyed) return;
+      destroyed = true;
+      close();
+      for (const off of teardown.splice(0)) {
+        try {
+          off();
+        } catch {
+        }
+      }
+      if (panel) panel.remove();
+    },
+    get isOpen() {
+      return open;
+    },
+    get options() {
+      return list.map((option) => ({ ...option }));
+    }
+  };
+  setOptions(options, value);
+  el.addEventListener("click", () => {
+    if (destroyed) return;
+    if (open) close();
+    else openPanel("current");
+  });
+  el.addEventListener("keydown", onKeyDown);
+  el.addEventListener("focusout", () => {
+    win.setTimeout(() => {
+      if (!destroyed && open && doc.activeElement !== el) close();
+    }, 0);
+  });
+  doc.addEventListener("pointerdown", onDocPointerDown, true);
+  win.addEventListener("scroll", onViewportChange, true);
+  win.addEventListener("resize", onViewportChange);
+  teardown.push(() => doc.removeEventListener("pointerdown", onDocPointerDown, true));
+  teardown.push(() => win.removeEventListener("scroll", onViewportChange, true));
+  teardown.push(() => win.removeEventListener("resize", onViewportChange));
+  return notice;
+}
+
 // src/modals.js
 var NEW_EDITION = "__new_edition__";
 function makeInput(value = "", options = {}) {
@@ -1268,29 +2449,10 @@ function makeTextarea(value = "", options = {}) {
   textarea.value = value ?? "";
   return textarea;
 }
-function makeSelect(options = [], selected = "", ariaLabel = "") {
-  const select = h("select", { cls: "yd-select", attrs: { "aria-label": ariaLabel || void 0 } });
-  for (const option of options) {
-    const el = h("option", {
-      text: option.label,
-      attrs: {
-        value: option.value,
-        disabled: option.disabled || void 0
-      }
-    });
-    select.appendChild(el);
-  }
-  select.value = selected;
-  return select;
-}
 function makeDatalist(id, values) {
   const list = h("datalist", { attrs: { id } });
   for (const value of values) list.appendChild(h("option", { attrs: { value } }));
   return list;
-}
-function fillDatalist(list, values) {
-  clear(list);
-  for (const value of values) list.appendChild(h("option", { attrs: { value } }));
 }
 function contextBox(title, body) {
   return h(
@@ -1345,6 +2507,7 @@ var FormModal = class extends import_obsidian2.Modal {
     this.submitBtn = null;
     this.submitLabel = "保存";
     this._submitting = false;
+    this.overlays = [];
   }
   onOpen() {
     this.modalEl.addClass("yd-modal");
@@ -1374,9 +2537,43 @@ var FormModal = class extends import_obsidian2.Modal {
       this.handleSubmit();
     });
     if (typeof this.afterBuild === "function") this.afterBuild();
+    this.installOverlayEscapeGuard();
   }
   onClose() {
+    for (const controller of this.overlays.splice(0)) {
+      try {
+        controller?.destroy?.();
+      } catch {
+      }
+    }
     this.contentEl.empty();
+  }
+  /** 把联想/建议/下拉控制器登记到弹窗：关闭时统一销毁，按 Esc 时优先收起。 */
+  registerOverlay(controller) {
+    if (controller) this.overlays.push(controller);
+    return controller;
+  }
+  /**
+   * Obsidian 的 Modal 在构造时就把 Escape 绑成了关闭弹窗。有浮层（出处联想、原典/篇目建议、自定义下拉）
+   * 开着时，把这层 Scope 的 Escape 换成先收起浮层、再走原来的关闭行为，避免输入到一半按 Esc 连弹窗带内容一起丢掉。
+   */
+  installOverlayEscapeGuard() {
+    const scope = this.scope;
+    const keys = scope && Array.isArray(scope.keys) ? scope.keys : null;
+    if (!keys || typeof scope.unregister !== "function" || typeof scope.register !== "function") return;
+    const binding = keys.find((entry) => entry && entry.key === "Escape" && typeof entry.func === "function");
+    if (!binding) return;
+    const original = binding.func;
+    scope.unregister(binding);
+    scope.register([], "Escape", (event, ...rest) => {
+      const openOverlays = this.overlays.filter((controller) => controller && controller.isOpen);
+      if (openOverlays.length > 0) {
+        if (event && typeof event.preventDefault === "function") event.preventDefault();
+        for (const controller of openOverlays) controller.close();
+        return false;
+      }
+      return original(event, ...rest);
+    });
   }
   field(label, control, options = {}) {
     const { hint = "", required = false, cls = [] } = options;
@@ -1477,17 +2674,26 @@ var AddPassageModal = class extends FormModal {
   }
   buildForm(form) {
     const data = this.plugin.data;
-    const listWorkId = `yd-works-${uid("l")}`;
-    const listChapterId = `yd-chapters-${uid("l")}`;
-    this.workInput = makeInput(this.initialWork, { placeholder: "如：道德经、性自命出", list: listWorkId, ariaLabel: "原典名称" });
-    this.chapterInput = makeInput(this.initialChapter, { placeholder: "如：第一章；短篇可直接填篇名", list: listChapterId, ariaLabel: "篇目" });
+    this.workInput = makeInput(this.initialWork, { placeholder: "如：道德经、性自命出", ariaLabel: "原典名称" });
+    this.chapterInput = makeInput(this.initialChapter, { placeholder: "如：第一章；短篇可直接填篇名", ariaLabel: "篇目" });
     this.sentenceInput = makeInput("1", { type: "number", min: 1, step: 1, ariaLabel: "第几句" });
-    this.editionSelect = h("select", { cls: "yd-select", attrs: { "aria-label": "原典版本" } });
+    this.workSuggest = this.registerOverlay(attachValueSuggestions({
+      input: this.workInput,
+      getItems: () => buildWorkSuggestions(this.plugin.data),
+      ariaLabel: "已有原典"
+    }));
+    this.chapterSuggest = this.registerOverlay(attachValueSuggestions({
+      input: this.chapterInput,
+      getItems: () => buildChapterSuggestions(this.plugin.data, trimStr(this.workInput.value)),
+      ariaLabel: "已有篇目"
+    }));
+    this.editionSelect = this.registerOverlay(createCustomSelect({
+      ariaLabel: "原典版本",
+      onChange: () => this.toggleNewEdition()
+    }));
     this.newNameInput = makeInput("", { placeholder: "新版本名称，如：王弼本", ariaLabel: "新版本名称" });
     this.newCitationInput = makeInput("", { placeholder: "如：中华书局，2011（可留空）", ariaLabel: "新版本出处信息" });
     this.textInput = makeTextarea("", { rows: 5, placeholder: "输入这一版本的原典原文…", ariaLabel: "原典原文" });
-    this.workList = makeDatalist(listWorkId, getWorks(data));
-    this.chapterList = makeDatalist(listChapterId, this.initialWork ? getChapters(data, this.initialWork) : []);
     form.appendChild(
       h(
         "div",
@@ -1497,9 +2703,7 @@ var AddPassageModal = class extends FormModal {
         this.field("第几句", this.sentenceInput, { required: true })
       )
     );
-    form.appendChild(this.workList);
-    form.appendChild(this.chapterList);
-    form.appendChild(this.field("原典版本", this.editionSelect, { required: true }));
+    form.appendChild(this.field("原典版本", this.editionSelect.el, { required: true }));
     this.newEditionFields = h(
       "div",
       { cls: "yd-field-row" },
@@ -1511,7 +2715,6 @@ var AddPassageModal = class extends FormModal {
     const hint = h("div", { cls: "yd-help", text: "同一句的不同版本会并排显示在同一张句卡中。第几句默认自动接续当前篇目的最大句号，也可以手动修改。" });
     form.appendChild(hint);
     this.workInput.addEventListener("input", () => {
-      fillDatalist(this.chapterList, getChapters(data, trimStr(this.workInput.value)));
       this.refreshEditionOptions();
       this.autoNo = true;
       this.updateNumber();
@@ -1523,7 +2726,6 @@ var AddPassageModal = class extends FormModal {
     this.sentenceInput.addEventListener("input", () => {
       this.autoNo = false;
     });
-    this.editionSelect.addEventListener("change", () => this.toggleNewEdition());
     this.refreshEditionOptions(this.initialEditionId);
     this.updateNumber();
   }
@@ -1531,18 +2733,13 @@ var AddPassageModal = class extends FormModal {
     const data = this.plugin.data;
     const work = trimStr(this.workInput.value);
     const { editions } = editionOptions(data, work);
-    clear(this.editionSelect);
-    for (const edition of editions) {
-      this.editionSelect.appendChild(
-        h("option", {
-          text: edition.citation ? `${edition.name}（${edition.citation}）` : edition.name,
-          attrs: { value: edition.id }
-        })
-      );
-    }
-    this.editionSelect.appendChild(h("option", { text: "＋ 新建版本…", attrs: { value: NEW_EDITION } }));
+    const options = editions.map((edition) => ({
+      value: edition.id,
+      label: edition.citation ? `${edition.name}（${edition.citation}）` : edition.name
+    }));
+    options.push({ value: NEW_EDITION, label: "＋ 新建版本…" });
     const preferred = editions.find((edition) => edition.id === preferredId);
-    this.editionSelect.value = preferred ? preferred.id : editions[0]?.id || NEW_EDITION;
+    this.editionSelect.setOptions(options, preferred ? preferred.id : editions[0]?.id || NEW_EDITION);
     this.toggleNewEdition();
   }
   toggleNewEdition() {
@@ -1596,19 +2793,22 @@ var AddReadingModal = class extends FormModal {
     ));
     const allEditions = getEditions(data, passage.work);
     const unused = allEditions.filter((edition) => !passage.readings.some((reading) => reading.editionId === edition.id));
-    this.editionSelect = h("select", { cls: "yd-select", attrs: { "aria-label": "选择版本" } });
-    for (const edition of allEditions) {
+    const options = allEditions.map((edition) => {
       const used = passage.readings.some((reading) => reading.editionId === edition.id);
       const suffix = used ? "（本句已录入）" : "";
-      this.editionSelect.appendChild(
-        h("option", {
-          text: `${edition.name}${suffix}${edition.citation ? ` · ${edition.citation}` : ""}`,
-          attrs: { value: edition.id, disabled: used || void 0 }
-        })
-      );
-    }
-    this.editionSelect.appendChild(h("option", { text: "＋ 新建版本…", attrs: { value: NEW_EDITION } }));
-    this.editionSelect.value = unused[0]?.id || NEW_EDITION;
+      return {
+        value: edition.id,
+        label: `${edition.name}${suffix}${edition.citation ? ` · ${edition.citation}` : ""}`,
+        disabled: used
+      };
+    });
+    options.push({ value: NEW_EDITION, label: "＋ 新建版本…" });
+    this.editionSelect = this.registerOverlay(createCustomSelect({
+      options,
+      value: unused[0]?.id || NEW_EDITION,
+      ariaLabel: "选择版本",
+      onChange: () => this.toggleNewEdition()
+    }));
     this.newNameInput = makeInput("", { placeholder: "新版本名称，如：上博简本、王弼本", ariaLabel: "新版本名称" });
     this.newCitationInput = makeInput("", { placeholder: "如：上海古籍出版社，2001（可留空）", ariaLabel: "新版本出处信息" });
     this.textInput = makeTextarea("", { rows: 5, placeholder: "输入这一版本在本句的原文…", ariaLabel: "这一版本的原文" });
@@ -1618,13 +2818,12 @@ var AddReadingModal = class extends FormModal {
       this.field("新版本名称", this.newNameInput, { required: true }),
       this.field("版本出处", this.newCitationInput, { hint: "整理者、出版信息或年份，可后补" })
     );
-    form.appendChild(this.field("选择版本", this.editionSelect, {
+    form.appendChild(this.field("选择版本", this.editionSelect.el, {
       required: true,
       hint: unused.length === 0 ? "已有版本都已录入本句，可新建一个版本。" : "同一个版本在同一句下只能有一份原文。"
     }));
     form.appendChild(this.newEditionFields);
     form.appendChild(this.field("这一版本的原文", this.textInput, { required: true }));
-    this.editionSelect.addEventListener("change", () => this.toggleNewEdition());
     this.toggleNewEdition();
   }
   toggleNewEdition() {
@@ -1666,10 +2865,13 @@ var EditPassageMetaModal = class extends FormModal {
       `《${passage.work}》· 第 ${passage.sentenceNo} 句`,
       passage.readings[0]?.text || ""
     ));
-    const chapterListId = `yd-chapters-${uid("l")}`;
-    this.chapterInput = makeInput(passage.chapter, { list: chapterListId, ariaLabel: "篇目" });
+    this.chapterInput = makeInput(passage.chapter, { ariaLabel: "篇目" });
     this.sentenceInput = makeInput(String(passage.sentenceNo), { type: "number", min: 1, step: 1, ariaLabel: "第几句" });
-    form.appendChild(makeDatalist(chapterListId, getChapters(data, passage.work)));
+    this.chapterSuggest = this.registerOverlay(attachValueSuggestions({
+      input: this.chapterInput,
+      getItems: () => buildChapterSuggestions(this.plugin.data, this.passage.work),
+      ariaLabel: "已有篇目"
+    }));
     form.appendChild(
       h(
         "div",
@@ -1715,21 +2917,45 @@ var BatchImportModal = class extends FormModal {
   }
   buildForm(form) {
     const data = this.plugin.data;
-    const listWorkId = `yd-works-${uid("l")}`;
-    const listChapterId = `yd-chapters-${uid("l")}`;
-    this.workInput = makeInput(this.initialWork, { placeholder: "如：道德经、性自命出", list: listWorkId, ariaLabel: "原典名称" });
-    this.chapterInput = makeInput(this.initialChapter, { placeholder: "如：第一章；短篇可直接填篇名", list: listChapterId, ariaLabel: "篇目" });
-    this.editionSelect = h("select", { cls: "yd-select", attrs: { "aria-label": "原典版本" } });
+    this.workInput = makeInput(this.initialWork, { placeholder: "如：道德经、性自命出", ariaLabel: "原典名称" });
+    this.chapterInput = makeInput(this.initialChapter, { placeholder: "如：第一章；短篇可直接填篇名", ariaLabel: "篇目" });
+    this.workSuggest = this.registerOverlay(attachValueSuggestions({
+      input: this.workInput,
+      getItems: () => buildWorkSuggestions(this.plugin.data),
+      ariaLabel: "已有原典"
+    }));
+    this.chapterSuggest = this.registerOverlay(attachValueSuggestions({
+      input: this.chapterInput,
+      getItems: () => buildChapterSuggestions(this.plugin.data, trimStr(this.workInput.value)),
+      ariaLabel: "已有篇目"
+    }));
+    this.editionSelect = this.registerOverlay(createCustomSelect({
+      ariaLabel: "原典版本",
+      onChange: () => {
+        this.toggleNewEdition();
+        this.updatePreview();
+      }
+    }));
     this.newNameInput = makeInput("", { placeholder: "新版本名称，如：王弼本、上博简本", ariaLabel: "新版本名称" });
     this.newCitationInput = makeInput("", { placeholder: "如：中华书局，2011（可留空）", ariaLabel: "新版本出处信息" });
-    this.modeSelect = makeSelect([
-      { value: "append", label: "追加到篇末（自动接续编号）" },
-      { value: "merge", label: "合并到已有句（录入另一版本时用）" }
-    ], "append", "导入方式");
-    this.splitSelect = makeSelect([
-      { value: "line", label: "每行一句（推荐：已分段的简文、章句）" },
-      { value: "auto", label: "自动按句末标点分句（。！？…）" }
-    ], "line", "分句方式");
+    this.modeSelect = this.registerOverlay(createCustomSelect({
+      options: [
+        { value: "append", label: "追加到篇末（自动接续编号）" },
+        { value: "merge", label: "合并到已有句（录入另一版本时用）" }
+      ],
+      value: "append",
+      ariaLabel: "导入方式",
+      onChange: () => this.updateMode()
+    }));
+    this.splitSelect = this.registerOverlay(createCustomSelect({
+      options: [
+        { value: "line", label: "每行一句（推荐：已分段的简文、章句）" },
+        { value: "auto", label: "自动按句末标点分句（。！？…）" }
+      ],
+      value: "line",
+      ariaLabel: "分句方式",
+      onChange: () => this.updatePreview()
+    }));
     this.startNoInput = makeInput("1", { type: "number", min: 1, step: 1, ariaLabel: "合并的起始句号" });
     this.overwriteInput = h("input", { attrs: { type: "checkbox", "aria-label": "覆盖已有版本" } });
     this.overwriteLabel = h("label", { cls: "yd-checkbox" }, this.overwriteInput, h("span", { text: "若该句已有此版本，覆盖已有原文（默认跳过）" }));
@@ -1747,10 +2973,7 @@ var BatchImportModal = class extends FormModal {
         this.field("篇目", this.chapterInput, { required: true })
       )
     );
-    form.appendChild(makeDatalist(listWorkId, getWorks(data)));
-    this.chapterList = makeDatalist(listChapterId, this.initialWork ? getChapters(data, this.initialWork) : []);
-    form.appendChild(this.chapterList);
-    form.appendChild(this.field("原典版本", this.editionSelect, {
+    form.appendChild(this.field("原典版本", this.editionSelect.el, {
       required: true,
       hint: "同一部原典可建多个版本；同一句的不同版本会自动对齐在同一张句卡里。"
     }));
@@ -1765,8 +2988,8 @@ var BatchImportModal = class extends FormModal {
       h(
         "div",
         { cls: "yd-field-row" },
-        this.field("导入方式", this.modeSelect),
-        this.field("分句方式", this.splitSelect)
+        this.field("导入方式", this.modeSelect.el),
+        this.field("分句方式", this.splitSelect.el)
       )
     );
     this.mergeFields = h(
@@ -1789,18 +3012,11 @@ var BatchImportModal = class extends FormModal {
     );
     form.appendChild(previewField);
     this.workInput.addEventListener("input", () => {
-      fillDatalist(this.chapterList, getChapters(data, trimStr(this.workInput.value)));
       this.refreshEditionOptions();
       this.updatePreview();
     });
     this.chapterInput.addEventListener("input", () => this.updatePreview());
-    this.editionSelect.addEventListener("change", () => {
-      this.toggleNewEdition();
-      this.updatePreview();
-    });
     this.newNameInput.addEventListener("input", () => this.updatePreview());
-    this.modeSelect.addEventListener("change", () => this.updateMode());
-    this.splitSelect.addEventListener("change", () => this.updatePreview());
     this.startNoInput.addEventListener("input", () => this.updatePreview());
     this.overwriteInput.addEventListener("change", () => this.updatePreview());
     this.textInput.addEventListener("input", () => this.updatePreview());
@@ -1810,18 +3026,13 @@ var BatchImportModal = class extends FormModal {
   refreshEditionOptions(preferredId = "") {
     const work = trimStr(this.workInput.value);
     const { editions } = editionOptions(this.plugin.data, work);
-    clear(this.editionSelect);
-    for (const edition of editions) {
-      this.editionSelect.appendChild(
-        h("option", {
-          text: edition.citation ? `${edition.name}（${edition.citation}）` : edition.name,
-          attrs: { value: edition.id }
-        })
-      );
-    }
-    this.editionSelect.appendChild(h("option", { text: "＋ 新建版本…", attrs: { value: NEW_EDITION } }));
+    const options = editions.map((edition) => ({
+      value: edition.id,
+      label: edition.citation ? `${edition.name}（${edition.citation}）` : edition.name
+    }));
+    options.push({ value: NEW_EDITION, label: "＋ 新建版本…" });
     const preferred = editions.find((edition) => edition.id === preferredId);
-    this.editionSelect.value = preferred ? preferred.id : editions[0]?.id || NEW_EDITION;
+    this.editionSelect.setOptions(options, preferred ? preferred.id : editions[0]?.id || NEW_EDITION);
     this.toggleNewEdition();
   }
   toggleNewEdition() {
@@ -1966,15 +3177,22 @@ var AddCommentaryModal = class extends FormModal {
       this.passageSelect = passageSelect(data, "", this.workHint);
       form.appendChild(this.field("系于哪一句", this.passageSelect, { required: true }));
     }
-    const listAuthorId = `yd-authors-${uid("l")}`;
-    const authors = [...new Set(data.commentaries.map((item) => item.author).filter(Boolean))].sort((a, b) => a.localeCompare(b, "zh-Hans-CN"));
-    this.authorInput = makeInput("", { placeholder: "如：王弼、朱熹", list: listAuthorId, ariaLabel: "注者人名" });
+    this.authorInput = makeInput("", { placeholder: "如：王弼、朱熹", ariaLabel: "注者人名" });
     this.bookInput = makeInput("", { placeholder: "如：老子道德经注", ariaLabel: "书名" });
     this.publisherInput = makeInput("", { placeholder: "如：中华书局", ariaLabel: "出版社" });
     this.yearInput = makeInput("", { placeholder: "如：2011", ariaLabel: "出版时间（年）" });
     this.pageInput = makeInput("", { placeholder: "如：12 或 12–13", ariaLabel: "页码" });
     this.contentInput = makeTextarea("", { rows: 5, placeholder: "录入注文原文…", ariaLabel: "注文" });
-    form.appendChild(makeDatalist(listAuthorId, authors));
+    this.sourceSuggest = attachSourceSuggestions({
+      inputs: {
+        author: this.authorInput,
+        book: this.bookInput,
+        publisher: this.publisherInput,
+        year: this.yearInput
+      },
+      getCommentaries: () => this.plugin.data.commentaries
+    });
+    this.registerOverlay(this.sourceSuggest);
     form.appendChild(
       h(
         "div",
@@ -1992,7 +3210,7 @@ var AddCommentaryModal = class extends FormModal {
         this.field("页码", this.pageInput)
       )
     );
-    form.appendChild(h("div", { cls: "yd-help", text: "书名、出版社、出版时间、页码可先留空，工作台会明确标为“待补”；同一句可连续添加多位学者的注。" }));
+    form.appendChild(h("div", { cls: "yd-help", text: "输入注者、书名、出版社或出版时间时，下方会按已有注联想出处，点选候选项才填入，不会自动预填。书名、出版社、出版时间、页码可先留空，工作台会明确标为“待补”；同一句可连续添加多位学者的注。" }));
     form.appendChild(this.field("注文", this.contentInput, { required: true }));
   }
   afterBuild() {
@@ -2250,7 +3468,7 @@ function buildExportPayload(data, scopeInput = {}, options = {}) {
     format: DATABASE_EXPORT_FORMAT,
     formatVersion: DATABASE_FORMAT_VERSION,
     exportedAt: now.toISOString(),
-    source: { pluginId: "yuandian-workbench", pluginVersion: trimStr(options.pluginVersion) || "1.4.1" },
+    source: { pluginId: "yuandian-workbench", pluginVersion: trimStr(options.pluginVersion) || "1.5.0" },
     includes: { commentaries: includeCommentaries, notes: includeNotes },
     scope,
     counts: summarizeData(exportData),
@@ -3065,38 +4283,38 @@ var ImportDatabaseModal = class extends FormModal {
 };
 
 // src/copy.js
-function clean(value) {
+function clean2(value) {
   return String(value ?? "").replace(/\r\n?/g, "\n").trim();
 }
 function formatReadingBlock(reading) {
   const edition = reading?.edition || null;
-  const editionName = clean(edition?.name) || "未知版本";
-  const citation = clean(edition?.citation);
+  const editionName = clean2(edition?.name) || "未知版本";
+  const citation = clean2(edition?.citation);
   const meta = `版本：${editionName}${citation ? `｜出处：${citation}` : ""}`;
   return `${meta}
-${clean(reading?.text)}`.trimEnd();
+${clean2(reading?.text)}`.trimEnd();
 }
 function formatCommentaryBlock(commentary) {
-  const author = clean(commentary?.author);
-  const book = clean(commentary?.book);
+  const author = clean2(commentary?.author);
+  const book = clean2(commentary?.book);
   const details = [];
-  const publisher = clean(commentary?.publisher);
-  const year = clean(commentary?.year);
-  const page = clean(commentary?.page);
+  const publisher = clean2(commentary?.publisher);
+  const year = clean2(commentary?.year);
+  const page = clean2(commentary?.page);
   if (publisher) details.push(`出版社：${publisher}`);
   if (year) details.push(`出版时间：${year}`);
   if (page) details.push(`页码：${page}`);
   let source = `${author}${book ? `《${book}》` : ""}`;
   if (details.length > 0) source += `${source ? "，" : ""}${details.join("，")}`;
   return `${source ? `${source}
-` : ""}${clean(commentary?.content)}`.trimEnd();
+` : ""}${clean2(commentary?.content)}`.trimEnd();
 }
 function formatNoteBlock(note) {
-  const date = clean(note?.date) || "未注明";
-  const theme = clean(note?.theme);
+  const date = clean2(note?.date) || "未注明";
+  const theme = clean2(note?.theme);
   const meta = `日期：${date}${theme ? `｜主题：${theme}` : ""}`;
   return `${meta}
-${clean(note?.content)}`.trimEnd();
+${clean2(note?.content)}`.trimEnd();
 }
 function buildSection(title, blocks) {
   return `【${title}】
@@ -3116,7 +4334,7 @@ ${formatNoteBlock(note)}`;
 }
 function formatCardCopy(card = {}) {
   const { passage, readings = [], commentaries = [], notes = [], contextReading = null } = card;
-  const header = passage ? `《${clean(passage.work)}》· ${clean(passage.chapter)} · 第 ${passage.sentenceNo} 句` : "原典句块";
+  const header = passage ? `《${clean2(passage.work)}》· ${clean2(passage.chapter)} · 第 ${passage.sentenceNo} 句` : "原典句块";
   const sections = [];
   const readingList = Array.isArray(readings) ? readings.filter(Boolean) : [];
   if (readingList.length > 0) {
@@ -3332,6 +4550,7 @@ var WorkbenchView = class extends import_obsidian4.ItemView {
     this.lastResult = null;
     this.root = null;
     this.editing = null;
+    this.sourceSuggest = null;
   }
   getViewType() {
     return VIEW_TYPE;
@@ -3362,6 +4581,7 @@ var WorkbenchView = class extends import_obsidian4.ItemView {
   }
   async onClose() {
     this.editing = null;
+    this.destroySourceSuggest();
     this.root = null;
     this.contentEl.removeClass("yd-view");
     this.contentEl.empty();
@@ -3707,6 +4927,7 @@ var WorkbenchView = class extends import_obsidian4.ItemView {
   /* ---------------------------- 结果列表 ---------------------------- */
   renderResults(result = searchPassages(this.data, this.state)) {
     if (!this.resultsEl) return;
+    this.destroySourceSuggest();
     clear(this.resultsEl);
     const data = this.data;
     if (data.passages.length === 0) {
@@ -4027,6 +5248,12 @@ var WorkbenchView = class extends import_obsidian4.ItemView {
     Object.assign(this.editing.draft, patch);
     if (this.editing.error) this.setEditingError("");
   }
+  destroySourceSuggest() {
+    if (this.sourceSuggest) {
+      this.sourceSuggest.destroy();
+      this.sourceSuggest = null;
+    }
+  }
   buildEditorActions() {
     const cancel = h("button", {
       cls: "yd-btn yd-inline-btn is-secondary",
@@ -4119,6 +5346,16 @@ var WorkbenchView = class extends import_obsidian4.ItemView {
     const publisherInput = this.bindDraftField(inlineInput("出版社", draft.publisher, { placeholder: "如：中华书局" }), "publisher");
     const yearInput = this.bindDraftField(inlineInput("出版时间（年）", draft.year, { placeholder: "如：2011" }), "year");
     const pageInput = this.bindDraftField(inlineInput("页码", draft.page, { placeholder: "如：12 或 12–13" }), "page");
+    this.destroySourceSuggest();
+    this.sourceSuggest = attachSourceSuggestions({
+      inputs: {
+        author: authorInput,
+        book: bookInput,
+        publisher: publisherInput,
+        year: yearInput
+      },
+      getCommentaries: () => this.data.commentaries
+    });
     const rich = createRichEditor({
       text: draft.text,
       marks: draft.marks,

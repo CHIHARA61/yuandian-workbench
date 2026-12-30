@@ -52,6 +52,7 @@ import {
   iconButton,
 } from './ui.js';
 import { createRichEditor } from './rich-editor.js';
+import { attachSourceSuggestions } from './source-suggest-ui.js';
 
 /** 进入原地编辑前把文本与样式对齐到 textarea 使用的换行（\n）。 */
 function editorStateFrom(rawText, rawMarks) {
@@ -124,6 +125,7 @@ export class WorkbenchView extends ItemView {
     this.lastResult = null;
     this.root = null;
     this.editing = null;
+    this.sourceSuggest = null;
   }
 
   getViewType() {
@@ -159,6 +161,7 @@ export class WorkbenchView extends ItemView {
 
   async onClose() {
     this.editing = null;
+    this.destroySourceSuggest();
     this.root = null;
     this.contentEl.removeClass('yd-view');
     this.contentEl.empty();
@@ -537,6 +540,7 @@ export class WorkbenchView extends ItemView {
 
   renderResults(result = searchPassages(this.data, this.state)) {
     if (!this.resultsEl) return;
+    this.destroySourceSuggest();
     clear(this.resultsEl);
     const data = this.data;
     if (data.passages.length === 0) {
@@ -870,6 +874,13 @@ export class WorkbenchView extends ItemView {
     if (this.editing.error) this.setEditingError('');
   }
 
+  destroySourceSuggest() {
+    if (this.sourceSuggest) {
+      this.sourceSuggest.destroy();
+      this.sourceSuggest = null;
+    }
+  }
+
   buildEditorActions() {
     const cancel = h('button', {
       cls: 'yd-btn yd-inline-btn is-secondary',
@@ -963,6 +974,16 @@ export class WorkbenchView extends ItemView {
     const publisherInput = this.bindDraftField(inlineInput('出版社', draft.publisher, { placeholder: '如：中华书局' }), 'publisher');
     const yearInput = this.bindDraftField(inlineInput('出版时间（年）', draft.year, { placeholder: '如：2011' }), 'year');
     const pageInput = this.bindDraftField(inlineInput('页码', draft.page, { placeholder: '如：12 或 12–13' }), 'page');
+    this.destroySourceSuggest();
+    this.sourceSuggest = attachSourceSuggestions({
+      inputs: {
+        author: authorInput,
+        book: bookInput,
+        publisher: publisherInput,
+        year: yearInput,
+      },
+      getCommentaries: () => this.data.commentaries,
+    });
     const rich = createRichEditor({
       text: draft.text,
       marks: draft.marks,
