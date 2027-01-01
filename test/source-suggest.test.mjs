@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   SOURCE_FIELDS,
   buildSourceIndex,
+  comboFieldWrites,
   getRecentSourceValues,
   getSourceSuggestions,
   normalizeSourceValue,
@@ -34,10 +35,13 @@ test('归一化：去空白、统一全半角与大小写、忽略书名号，�
   assert.equal(normalizeSourceValue(null), '');
 });
 
-test('索引：只有四项齐全的注进入组合；按归一化四元组去重计数并保留最近写法', () => {
+test('索引：核心四项齐全的注进入组合；按归一化六项去重计数并保留最近写法', () => {
+  assert.deepEqual(SOURCE_FIELDS, ['author', 'book', 'bookAuthor', 'editor', 'publisher', 'year']);
   assert.equal(index.combos.length, 4, '四条不同的完整出处（2011 版的重复注合并）');
   const fourBooks = index.combos.find((item) => item.values.year === '2011' && item.values.book === '四书章句集注');
   assert.equal(fourBooks.count, 2, '同一条完整出处被两条注使用，计数为 2');
+  assert.equal(fourBooks.values.bookAuthor, '', '旧注没有作者字段时组合里作者为空');
+  assert.equal(fourBooks.values.editor, '', '旧注没有编者字段时组合里编者为空');
   assert.equal(index.combos.some((item) => item.values.author === '小猪'), false, '缺出版社的半成品不进入组合');
   assert.equal(index.combos.some((item) => item.values.author === '李零'), false, '只有作者的不进入组合');
   assert.equal(index.combos.some((item) => item.values.author === ''), false, '缺作者的不进入组合');
@@ -155,7 +159,7 @@ test('输入作者片段：给出该作者的全部完整出处，按使用次�
   );
   assert.equal(items.every((item) => item.kind === 'combo'), true, '完整组合已覆盖“朱熹”这个作者名，不再重复给单字段');
   assert.deepEqual(comboSummary(items).find((v) => v.year === '1979'), {
-    author: '朱熹', book: '楚辞集注', publisher: '上海古籍出版社', year: '1979',
+    author: '朱熹', book: '楚辞集注', bookAuthor: '', editor: '', publisher: '上海古籍出版社', year: '1979',
   });
 });
 
@@ -241,4 +245,115 @@ test('候选上限：默认最多 8 条，可用 limit 覆盖；返回的是副�
   assert.notEqual(bigIndex.combos.find((x) => x.key === items[0].key)?.values.book, '被改掉');
   const again = getSourceSuggestions(bigIndex, { field: 'author', values: { author: '某', book: '', publisher: '', year: '' } });
   assert.notEqual(again[0].values.book, '被改掉');
+});
+
+test('作者、编者进入组合索引：有则随组合记住，旧注缺项仍成组合；任一项不同即不同组合', () => {
+  const idx = buildSourceIndex([
+    { author: '郭庆藩', book: '庄子集释', bookAuthor: ' 庄周 ', editor: ' 王孝鱼 ', publisher: '中华书局', year: '2012' },
+    { author: '郭庆藩', book: '庄子集释', bookAuthor: '庄周', editor: '王孝鱼', publisher: '中华书局', year: '2012' },
+    { author: '郭庆藩', book: '庄子集释', bookAuthor: '', editor: '王孝鱼', publisher: '中华书局', year: '2012' },
+    { author: '郭庆藩', book: '庄子集释', bookAuthor: '庄周', editor: '', publisher: '中华书局', year: '2012' },
+    { author: '王先谦', book: '庄子集解', publisher: '中华书局', year: '1987' },
+  ]);
+  assert.equal(idx.combos.length, 4, '同一作者/编者/版次的两条注合并；缺作者、缺编者、旧注四项各算不同组合');
+  const full = idx.combos.find((c) => c.values.book === '庄子集释' && c.values.bookAuthor === '庄周' && c.values.editor === '王孝鱼');
+  assert.equal(full.count, 2);
+  assert.deepEqual(full.values, {
+    author: '郭庆藩', book: '庄子集释', bookAuthor: '庄周', editor: '王孝鱼', publisher: '中华书局', year: '2012',
+  });
+  assert.equal(idx.combos.filter((c) => c.values.book === '庄子集释').length, 3, '作者或编者不同的同版次注分别成组合');
+  const legacy = idx.combos.find((c) => c.values.author === '王先谦');
+  assert.equal(legacy.values.bookAuthor, '', '旧注没有作者字段时组合仍成立，作者为空');
+  assert.equal(legacy.values.editor, '', '旧注没有编者字段时组合仍成立，编者为空');
+  assert.deepEqual([...idx.singles.bookAuthor.values()].map((i) => i.value), ['庄周']);
+  assert.deepEqual([...idx.singles.editor.values()].map((i) => i.value), ['王孝鱼']);
+});
+
+test('输入作者、编者也按已有组合联想；六项一致后不再提示；旧组合的空缺不产生多余候选', () => {
+  const optionalIndex = buildSourceIndex([
+    { author: '郭庆藩', book: '庄子集释', bookAuthor: '庄周', editor: '王孝鱼', publisher: '中华书局', year: '2012' },
+    { author: '王先谦', book: '庄子集解', publisher: '中华书局', year: '1987' },
+  ]);
+  const askOpt = (field, values) => getSourceSuggestions(optionalIndex, { field, values });
+  const empty6 = { author: '', book: '', bookAuthor: '', editor: '', publisher: '', year: '' };
+
+  const byBookAuthor = askOpt('bookAuthor', { ...empty6, bookAuthor: '庄' });
+  assert.equal(byBookAuthor.length, 1);
+  assert.equal(byBookAuthor[0].kind, 'combo');
+  assert.equal(byBookAuthor[0].values.bookAuthor, '庄周');
+  assert.equal(byBookAuthor[0].values.editor, '王孝鱼', '组合候选带着同一出处的编者');
+  assert.equal(byBookAuthor[0].values.book, '庄子集释');
+  const byEditor = askOpt('editor', { ...empty6, editor: '王孝' });
+  assert.equal(byEditor.length, 1);
+  assert.equal(byEditor[0].kind, 'combo');
+  assert.equal(byEditor[0].values.editor, '王孝鱼');
+  assert.equal(byEditor[0].values.bookAuthor, '庄周', '组合候选带着同一出处的作者');
+  assert.equal(byEditor[0].values.author, '郭庆藩');
+
+  const narrowed = askOpt('bookAuthor', { ...empty6, bookAuthor: '庄周', editor: '王孝鱼' });
+  assert.equal(narrowed.length, 1, '已填作者、编者仍能收窄到对应组合');
+  const mismatch = askOpt('bookAuthor', { ...empty6, bookAuthor: '庄周', editor: '别人' });
+  assert.deepEqual(mismatch, [], '作者、编者的已填内容与已有组合对不上时不给候选');
+
+  const full6 = {
+    author: '郭庆藩', book: '庄子集释', bookAuthor: '庄周', editor: '王孝鱼', publisher: '中华书局', year: '2012',
+  };
+  assert.deepEqual(askOpt('editor', full6), [], '六项都填好且与已有组合一致：不再提示');
+  assert.deepEqual(askOpt('bookAuthor', full6), []);
+
+  const core4 = { author: '郭庆藩', book: '庄子集释', publisher: '中华书局', year: '2012' };
+  const suggestsOptional = askOpt('bookAuthor', core4);
+  assert.equal(suggestsOptional.length, 1, '核心四项对上后，聚焦空的作者字段会给出带作者的组合');
+  assert.equal(suggestsOptional[0].kind, 'combo');
+  assert.equal(suggestsOptional[0].values.bookAuthor, '庄周');
+  assert.equal(suggestsOptional[0].values.editor, '王孝鱼');
+  assert.equal(askOpt('editor', core4)[0].values.editor, '王孝鱼', '聚焦空的编者字段同样给出带编者的组合');
+
+  const legacy4 = { author: '王先谦', book: '庄子集解', publisher: '中华书局', year: '1987' };
+  assert.deepEqual(askOpt('bookAuthor', legacy4), [], '旧组合没有作者/编者可填：不产生多余候选');
+  assert.deepEqual(askOpt('editor', legacy4), []);
+
+  assert.deepEqual(getSourceSuggestions(optionalIndex, { field: 'bookAuthor', values: empty6 }), [], '作者空 focus 不推荐最近值');
+  assert.deepEqual(getSourceSuggestions(optionalIndex, { field: 'editor', values: empty6 }), [], '编者空 focus 不推荐最近值');
+  assert.deepEqual(getRecentSourceValues(optionalIndex, 'bookAuthor'), [], '低层函数不为作者提供空 focus 最近值');
+  assert.deepEqual(getRecentSourceValues(optionalIndex, 'editor'), [], '低层函数不为编者提供空 focus 最近值');
+});
+
+test('单字段候选：只有不成组合的旧注里出现过的作者、编者才以「仅填…」出现', () => {
+  const singlesIndex = buildSourceIndex([
+    { author: '某', bookAuthor: '庄周', editor: '', publisher: '', year: '' },
+    { author: '某', bookAuthor: '', editor: '王孝鱼', publisher: '', year: '' },
+  ]);
+  const empty6 = { author: '', book: '', bookAuthor: '', editor: '', publisher: '', year: '' };
+  const authorSingle = getSourceSuggestions(singlesIndex, { field: 'bookAuthor', values: { ...empty6, bookAuthor: '庄' } });
+  assert.equal(authorSingle.length, 1);
+  assert.equal(authorSingle[0].kind, 'single');
+  assert.equal(authorSingle[0].field, 'bookAuthor');
+  assert.equal(authorSingle[0].value, '庄周');
+  const editorSingle = getSourceSuggestions(singlesIndex, { field: 'editor', values: { ...empty6, editor: '王孝' } });
+  assert.equal(editorSingle.length, 1);
+  assert.equal(editorSingle[0].kind, 'single');
+  assert.equal(editorSingle[0].field, 'editor');
+  assert.equal(editorSingle[0].value, '王孝鱼');
+});
+
+test('组合写入规则：核心四项始终写入，作者、编者有值才写入，旧组合的空缺不清掉已填内容', () => {
+  const full = comboFieldWrites({
+    author: '郭庆藩', book: '庄子集释', bookAuthor: '庄周', editor: '王孝鱼', publisher: '中华书局', year: '2012',
+  });
+  assert.deepEqual(full, [
+    { field: 'author', value: '郭庆藩' },
+    { field: 'book', value: '庄子集释' },
+    { field: 'bookAuthor', value: '庄周' },
+    { field: 'editor', value: '王孝鱼' },
+    { field: 'publisher', value: '中华书局' },
+    { field: 'year', value: '2012' },
+  ]);
+  const legacy = comboFieldWrites({ author: '王先谦', book: '庄子集解', publisher: '中华书局', year: '1987' });
+  assert.deepEqual(legacy.map((w) => w.field), ['author', 'book', 'publisher', 'year'], '旧组合缺作者、编者时不写入这两个字段');
+  const partial = comboFieldWrites({
+    author: '甲', book: '乙', bookAuthor: '丙', editor: '', publisher: '丁', year: '2000',
+  });
+  assert.equal(partial.some((w) => w.field === 'bookAuthor' && w.value === '丙'), true);
+  assert.equal(partial.some((w) => w.field === 'editor'), false);
 });

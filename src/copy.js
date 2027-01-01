@@ -16,9 +16,13 @@ function formatCommentaryBlock(commentary) {
   const author = clean(commentary?.author);
   const book = clean(commentary?.book);
   const details = [];
+  const bookAuthor = clean(commentary?.bookAuthor);
+  const editor = clean(commentary?.editor);
   const publisher = clean(commentary?.publisher);
   const year = clean(commentary?.year);
   const page = clean(commentary?.page);
+  if (bookAuthor) details.push(`作者：${bookAuthor}`);
+  if (editor) details.push(`编者：${editor}`);
   if (publisher) details.push(`出版社：${publisher}`);
   if (year) details.push(`出版时间：${year}`);
   if (page) details.push(`页码：${page}`);
@@ -43,7 +47,7 @@ export function formatReadingCopy(reading) {
   return `【原典】\n${formatReadingBlock(reading)}`;
 }
 
-/** 注：分区标题 + 注者/书名/出版社/出版时间/页码（已填的）+ 注文。 */
+/** 注：分区标题 + 注者/书名/作者/编者/出版社/出版时间/页码（已填的）+ 注文。 */
 export function formatCommentaryCopy(commentary) {
   return `【注】\n${formatCommentaryBlock(commentary)}`.trimEnd();
 }
@@ -55,7 +59,7 @@ export function formatNoteCopy(note) {
 
 /**
  * 句块复制：复制这张句卡里当前显示的全部内容。
- * 包含标题（原典、篇目、句号）、原典版本名与出处、原文、注（人名、书名、出版社、出版时间、页码、注文）、
+ * 包含标题（原典、篇目、句号）、原典版本名与出处、原文、注（人名、书名、作者、编者、出版社、出版时间、页码、注文）、
  * 按（日期、主题、按文）。缺失的出处或主题字段直接省略，不写成“待补”之类的占位字。
  * 如果当前是按“注”或“按”检索的结果卡，原典部分显示的是上下文的“原句”。
  */

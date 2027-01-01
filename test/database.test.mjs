@@ -519,6 +519,75 @@ test('合并去重按内容字段判定：同注文不同页码、不同出版�
   assert.equal(again.skipped.notes, 2);
 });
 
+test('注的作者、编者：导出、校验、合并导入都保留，任一项不同即视为不同记录', () => {
+  const current = createEmptyData();
+  const p = addPassage(current, { work: '道德经', chapter: '第一章', sentenceNo: 1, text: '道可道，非常道。', newName: '王弼本' }).passage;
+  addCommentary(current, {
+    passageId: p.id,
+    author: '王弼',
+    book: '老子道德经注',
+    bookAuthor: '老子',
+    editor: '楼宇烈',
+    publisher: '中华书局',
+    year: '2011',
+    page: '12',
+    content: '可道之道，指事造形。',
+  });
+  const { payload } = buildExportPayload(current, { type: 'all' }, { now: fixedNow() });
+  assert.equal(payload.data.commentaries[0].bookAuthor, '老子', '导出包含作者');
+  assert.equal(payload.data.commentaries[0].editor, '楼宇烈', '导出包含编者');
+  const incoming = validateDatabaseExport(JSON.parse(JSON.stringify(payload)));
+  assert.equal(incoming.data.commentaries[0].bookAuthor, '老子', '校验后保留作者');
+  assert.equal(incoming.data.commentaries[0].editor, '楼宇烈', '校验后保留编者');
+
+  const target = createEmptyData();
+  applyDatabaseImport(target, incoming.data, 'merge');
+  const imported = target.commentaries[0];
+  assert.equal(imported.bookAuthor, '老子', '跨工作台导入保留作者');
+  assert.equal(imported.editor, '楼宇烈', '跨工作台导入保留编者');
+
+  // 新工作台里已有同文注，分别只有作者或编者不同：合并导入时 incoming 那条应作为新记录加入，而不是误判重复
+  const other = createEmptyData();
+  const otherPassage = addPassage(other, { work: '道德经', chapter: '第一章', sentenceNo: 1, text: '道可道，非常道。', newName: '王弼本' }).passage;
+  addCommentary(other, {
+    passageId: otherPassage.id,
+    author: '王弼',
+    book: '老子道德经注',
+    bookAuthor: '庄子',
+    editor: '楼宇烈',
+    publisher: '中华书局',
+    year: '2011',
+    page: '12',
+    content: '可道之道，指事造形。',
+  });
+  addCommentary(other, {
+    passageId: otherPassage.id,
+    author: '王弼',
+    book: '老子道德经注',
+    bookAuthor: '老子',
+    editor: '陈鼓应',
+    publisher: '中华书局',
+    year: '2011',
+    page: '12',
+    content: '可道之道，指事造形。',
+  });
+  const summary = applyDatabaseImport(other, incoming.data, 'merge');
+  assert.equal(summary.skipped.commentaries, 0, '作者或编者不同的注不是重复记录');
+  assert.equal(summary.added.commentaries, 1);
+  assert.equal(other.commentaries.length, 3);
+  const again = applyDatabaseImport(other, incoming.data, 'merge');
+  assert.equal(again.added.commentaries, 0);
+  assert.equal(again.skipped.commentaries, 1, '内容完全相同的注仍按重复跳过');
+
+  // 旧版导出文件缺少作者/编者字段时兼容为空字符串
+  const legacy = JSON.parse(JSON.stringify(payload));
+  delete legacy.data.commentaries[0].bookAuthor;
+  delete legacy.data.commentaries[0].editor;
+  const legacyIn = validateDatabaseExport(legacy);
+  assert.equal(legacyIn.data.commentaries[0].bookAuthor, '');
+  assert.equal(legacyIn.data.commentaries[0].editor, '');
+});
+
 test('替换导入：清空当前内容后完整采用导入文件，保留当前设置，不残留旧数据', () => {
   const source = fixture();
   const incoming = validateDatabaseExport(JSON.parse(JSON.stringify(buildExportPayload(source, { type: 'chapter', work: '道德经', chapter: '第一章' }).payload)));

@@ -274,6 +274,41 @@ test('注：多人同句、出处字段、编辑与删除', () => {
   assert.equal(data.commentaries.length, 1);
 });
 
+test('注：作者、编者是可选补充信息，可后补、可清空，并参与检索', () => {
+  const data = fresh();
+  const p = addPassage(data, { work: '道德经', chapter: '第一章', sentenceNo: 1, text: '道可道。', newName: '王弼本' }).passage;
+  const bare = addCommentary(data, { passageId: p.id, author: '王弼', book: '老子道德经注', content: '可道之道。' });
+  assert.equal(bare.author, '王弼', '注者仍是必填的注者人名');
+  assert.equal(bare.bookAuthor, '', '未填作者保存为空字符串');
+  assert.equal(bare.editor, '', '未填编者保存为空字符串');
+  const full = addCommentary(data, {
+    passageId: p.id,
+    author: '郭庆藩',
+    book: '庄子集释',
+    bookAuthor: ' 庄周 ',
+    editor: ' 王孝鱼 ',
+    content: '注文。',
+  });
+  assert.equal(full.bookAuthor, '庄周', '作者去除首尾空白后保存');
+  assert.equal(full.editor, '王孝鱼', '编者也去除首尾空白后保存');
+  // 旧调用不传作者/编者时保留原值，传空字符串才清空
+  updateCommentary(data, { id: full.id, author: '郭庆藩', book: '庄子集释', publisher: '', year: '', page: '', content: '注文。' });
+  assert.equal(full.bookAuthor, '庄周', '不传作者时不清掉已有内容');
+  assert.equal(full.editor, '王孝鱼', '不传编者时不清掉已有内容');
+  updateCommentary(data, { id: full.id, author: '郭庆藩', book: '庄子集释', bookAuthor: ' 庄周 ', editor: '', publisher: '', year: '', page: '', content: '注文。' });
+  assert.equal(full.bookAuthor, '庄周');
+  assert.equal(full.editor, '', '传空字符串清空编者');
+
+  const byAuthor = searchPassages(data, { query: '庄周', scope: 'commentary' });
+  assert.equal(byAuthor.cards.length, 1, '作者可被「注」范围检索命中');
+  assert.equal(byAuthor.cards[0].commentaries[0].id, full.id);
+  updateCommentary(data, { id: full.id, author: '郭庆藩', book: '庄子集释', bookAuthor: '庄周', editor: '王孝鱼', publisher: '', year: '', page: '', content: '注文。' });
+  const byEditor = searchPassages(data, { query: '王孝鱼', scope: 'commentary' });
+  assert.equal(byEditor.cards.length, 1, '编者可被「注」范围检索命中');
+  const viaAll = searchPassages(data, { query: '王孝鱼' });
+  assert.equal(viaAll.cards.length, 1, '全文范围同样命中这条注');
+});
+
 test('按：日期默认今天、日期校验、主题可空、编辑与删除', () => {
   const data = fresh();
   const p = addPassage(data, { work: '道德经', chapter: '第一章', sentenceNo: 1, text: '道可道。', newName: '王弼本' }).passage;
@@ -526,7 +561,7 @@ test('normalizeData 容错与清洗，保留原数据可回读', () => {
       { id: 'p2', work: '道德经', chapter: '第一章', sentenceNo: 1, readings: [] },
     ],
     commentaries: [
-      { id: 'c1', passageId: 'p1', author: ' 王弼 ', content: ' 注文 ', book: null, publisher: ' 中华书局 ', year: ' 2011 ', page: 12 },
+      { id: 'c1', passageId: 'p1', author: ' 王弼 ', content: ' 注文 ', book: null, bookAuthor: ' 老子 ', editor: ' 楼宇烈 ', publisher: ' 中华书局 ', year: ' 2011 ', page: 12 },
       { id: 'c2', passageId: 'p1', author: '河上公', content: '旧记录无出版社字段', page: '' },
     ],
     notes: [{ id: 'n1', passageId: 'p1', content: ' 按文 ', date: '', theme: ' 主题 ' }],
@@ -540,10 +575,14 @@ test('normalizeData 容错与清洗，保留原数据可回读', () => {
   assert.equal(data.passages[0].sentenceNo, 2);
   assert.equal(data.commentaries[0].page, '12');
   assert.equal(data.commentaries[0].book, '');
+  assert.equal(data.commentaries[0].bookAuthor, '老子');
+  assert.equal(data.commentaries[0].editor, '楼宇烈');
   assert.equal(data.commentaries[0].publisher, '中华书局');
   assert.equal(data.commentaries[0].year, '2011');
   assert.equal(data.commentaries[1].publisher, '', '缺少出版社字段的旧数据补为空字符串');
   assert.equal(data.commentaries[1].year, '', '缺少出版时间字段的旧数据补为空字符串');
+  assert.equal(data.commentaries[1].bookAuthor, '', '缺少作者字段的旧数据补为空字符串');
+  assert.equal(data.commentaries[1].editor, '', '缺少编者字段的旧数据补为空字符串');
   assert.equal(data.notes[0].theme, '主题');
   assert.match(data.notes[0].date, /^\d{4}-\d{2}-\d{2}$/);
   assert.deepEqual(normalizeData(null).passages, []);

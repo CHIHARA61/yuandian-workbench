@@ -344,6 +344,8 @@ function normalizeData(raw) {
       passageId: trimStr(item.passageId),
       author: trimStr(item.author),
       book: trimStr(item.book),
+      bookAuthor: trimStr(item.bookAuthor),
+      editor: trimStr(item.editor),
       publisher: trimStr(item.publisher),
       year: trimStr(item.year),
       page: trimStr(item.page),
@@ -780,6 +782,8 @@ function addCommentary(data, input = {}) {
     passageId: passage.id,
     author,
     book: normalizeBookName(input.book),
+    bookAuthor: trimStr(input.bookAuthor),
+    editor: trimStr(input.editor),
     publisher: trimStr(input.publisher),
     year: trimStr(input.year),
     page: trimStr(input.page),
@@ -792,7 +796,7 @@ function addCommentary(data, input = {}) {
   passage.updatedAt = now;
   return commentary;
 }
-function updateCommentary(data, { id, author, book, publisher, year, page, content, marks } = {}) {
+function updateCommentary(data, { id, author, book, bookAuthor, editor, publisher, year, page, content, marks } = {}) {
   const commentary = data.commentaries.find((item) => item.id === id);
   if (!commentary) throw new Error("找不到要修改的注");
   const nextAuthor = trimStr(author);
@@ -811,6 +815,8 @@ function updateCommentary(data, { id, author, book, publisher, year, page, conte
   if (!nextContent) throw new Error("请填写注文");
   commentary.author = nextAuthor;
   commentary.book = normalizeBookName(book);
+  commentary.bookAuthor = bookAuthor === void 0 ? commentary.bookAuthor || "" : trimStr(bookAuthor);
+  commentary.editor = editor === void 0 ? commentary.editor || "" : trimStr(editor);
   commentary.publisher = trimStr(publisher);
   commentary.year = trimStr(year);
   commentary.page = trimStr(page);
@@ -886,7 +892,16 @@ function deleteNote(data, { id } = {}) {
   return removed;
 }
 function commentaryHaystack(commentary) {
-  return [commentary.content, commentary.author, commentary.book, commentary.publisher, commentary.year, commentary.page].join("\n").toLocaleLowerCase();
+  return [
+    commentary.content,
+    commentary.author,
+    commentary.book,
+    commentary.bookAuthor,
+    commentary.editor,
+    commentary.publisher,
+    commentary.year,
+    commentary.page
+  ].join("\n").toLocaleLowerCase();
 }
 function noteHaystack(note) {
   return [note.content, note.theme, note.date].join("\n").toLocaleLowerCase();
@@ -1234,10 +1249,14 @@ async function copyTextToClipboard(text2) {
 }
 
 // src/source-suggest.js
-var SOURCE_FIELDS = ["author", "book", "publisher", "year"];
+var SOURCE_FIELDS = ["author", "book", "bookAuthor", "editor", "publisher", "year"];
+var REQUIRED_SOURCE_FIELDS = ["author", "book", "publisher", "year"];
+var OPTIONAL_SOURCE_FIELDS = ["bookAuthor", "editor"];
 var SOURCE_FIELD_LABELS = {
   author: "注者",
   book: "书名",
+  bookAuthor: "作者",
+  editor: "编者",
   publisher: "出版社",
   year: "出版时间"
 };
@@ -1261,6 +1280,8 @@ function emptySingles() {
   return {
     author: /* @__PURE__ */ new Map(),
     book: /* @__PURE__ */ new Map(),
+    bookAuthor: /* @__PURE__ */ new Map(),
+    editor: /* @__PURE__ */ new Map(),
     publisher: /* @__PURE__ */ new Map(),
     year: /* @__PURE__ */ new Map()
   };
@@ -1291,6 +1312,8 @@ function buildSourceIndex(commentaries = []) {
     const values = {
       author: clean(commentary.author),
       book: displayBook(commentary.book),
+      bookAuthor: clean(commentary.bookAuthor),
+      editor: clean(commentary.editor),
       publisher: clean(commentary.publisher),
       year: clean(commentary.year)
     };
@@ -1300,7 +1323,7 @@ function buildSourceIndex(commentaries = []) {
       norms[field] = normalizeSourceValue(values[field]);
       if (norms[field]) addSingle(singles[field], norms[field], values[field], order, usedAt);
     }
-    if (!SOURCE_FIELDS.every((field) => norms[field])) continue;
+    if (!REQUIRED_SOURCE_FIELDS.every((field) => norms[field])) continue;
     const key = SOURCE_FIELDS.map((field) => norms[field]).join(KEY_SEP);
     const existing = combos.get(key);
     if (existing) {
@@ -1327,6 +1350,15 @@ function getRecentSourceValues(index, field, limit = RECENT_SUGGESTION_LIMIT) {
     usedAt: entry.usedAt || 0,
     recent: true
   }));
+}
+function comboFieldWrites(values = {}) {
+  const writes = [];
+  for (const field of SOURCE_FIELDS) {
+    const value = String(values?.[field] ?? "");
+    if (OPTIONAL_SOURCE_FIELDS.includes(field) && !value) continue;
+    writes.push({ field, value });
+  }
+  return writes;
 }
 function getSourceSuggestions(index, { field, values = {} } = {}, options = {}) {
   const limit = Number.isInteger(options.limit) && options.limit > 0 ? options.limit : MAX_SUGGESTIONS;
@@ -1527,7 +1559,7 @@ function attachSourceSuggestions(options = {}) {
     applying = true;
     try {
       if (item.kind === "combo") {
-        for (const field of SOURCE_FIELDS) writeValue(inputs[field], item.values[field]);
+        for (const { field, value } of comboFieldWrites(item.values)) writeValue(inputs[field], value);
       } else {
         writeValue(inputs[item.field], item.value);
       }
@@ -1542,6 +1574,20 @@ function attachSourceSuggestions(options = {}) {
     close();
   };
   const makeComboRow = (item, i) => {
+    const sub = [];
+    const sep = () => h("span", { cls: "yd-suggest-sep", text: "·", attrs: { "aria-hidden": "true" } });
+    if (item.values.bookAuthor) {
+      sub.push(h("span", { cls: "yd-suggest-book-author", text: `作者 ${item.values.bookAuthor}` }));
+      sub.push(sep());
+    }
+    if (item.values.editor) {
+      sub.push(h("span", { cls: "yd-suggest-editor", text: `编者 ${item.values.editor}` }));
+      sub.push(sep());
+    }
+    sub.push(h("span", { cls: "yd-suggest-publisher", text: item.values.publisher }));
+    sub.push(sep());
+    sub.push(h("span", { cls: "yd-suggest-year", text: item.values.year }));
+    if (item.count > 1) sub.push(h("span", { cls: "yd-suggest-count", text: `用过 ${item.count} 次` }));
     const row = h(
       "div",
       {
@@ -1553,6 +1599,8 @@ function attachSourceSuggestions(options = {}) {
           "data-kind": "combo",
           "data-author": item.values.author,
           "data-book": item.values.book,
+          "data-book-author": item.values.bookAuthor || "",
+          "data-editor": item.values.editor || "",
           "data-publisher": item.values.publisher,
           "data-year": item.values.year,
           "data-index": i
@@ -1568,14 +1616,7 @@ function attachSourceSuggestions(options = {}) {
           h("span", { cls: "yd-suggest-sep", text: "·", attrs: { "aria-hidden": "true" } }),
           h("span", { cls: "yd-suggest-book", text: `《${item.values.book}》` })
         ),
-        h(
-          "div",
-          { cls: "yd-suggest-sub" },
-          h("span", { cls: "yd-suggest-publisher", text: item.values.publisher }),
-          h("span", { cls: "yd-suggest-sep", text: "·", attrs: { "aria-hidden": "true" } }),
-          h("span", { cls: "yd-suggest-year", text: item.values.year }),
-          item.count > 1 ? h("span", { cls: "yd-suggest-count", text: `用过 ${item.count} 次` }) : null
-        )
+        h("div", { cls: "yd-suggest-sub" }, sub)
       )
     );
     return row;
@@ -3193,6 +3234,8 @@ var AddCommentaryModal = class extends FormModal {
     }
     this.authorInput = makeInput("", { placeholder: "如：王弼、朱熹", ariaLabel: "注者人名" });
     this.bookInput = makeInput("", { placeholder: "如：老子道德经注", ariaLabel: "书名" });
+    this.bookAuthorInput = makeInput("", { placeholder: "如：老子、庄子", ariaLabel: "作者" });
+    this.editorInput = makeInput("", { placeholder: "如：楼宇烈、陈鼓应", ariaLabel: "编者" });
     this.publisherInput = makeInput("", { placeholder: "如：中华书局", ariaLabel: "出版社" });
     this.yearInput = makeInput("", { placeholder: "如：2011", ariaLabel: "出版时间（年）" });
     this.pageInput = makeInput("", { placeholder: "如：12 或 12–13", ariaLabel: "页码" });
@@ -3201,6 +3244,8 @@ var AddCommentaryModal = class extends FormModal {
       inputs: {
         author: this.authorInput,
         book: this.bookInput,
+        bookAuthor: this.bookAuthorInput,
+        editor: this.editorInput,
         publisher: this.publisherInput,
         year: this.yearInput
       },
@@ -3220,11 +3265,19 @@ var AddCommentaryModal = class extends FormModal {
       h(
         "div",
         { cls: "yd-field-row" },
+        this.field("作者", this.bookAuthorInput),
+        this.field("编者", this.editorInput)
+      )
+    );
+    form.appendChild(
+      h(
+        "div",
+        { cls: "yd-field-row" },
         this.field("出版时间（年）", this.yearInput, { hint: "只填年份即可，如 2011；可后补" }),
         this.field("页码", this.pageInput)
       )
     );
-    form.appendChild(h("div", { cls: "yd-help", text: "输入注者、书名、出版社或出版时间时，下方会按已有注联想出处，点选候选项才填入，不会自动预填。书名、出版社、出版时间、页码可先留空，工作台会明确标为“待补”；同一句可连续添加多位学者的注。" }));
+    form.appendChild(h("div", { cls: "yd-help", text: "输入注者、书名、作者、编者、出版社或出版时间时，下方会按已有注联想出处，点选候选项才填入，不会自动预填。书名、出版社、出版时间、页码可先留空，工作台会明确标为“待补”；作者、编者是可选的补充信息，留空不显示，也不标“待补”，点选组合候选时会把已有记录里填过的作者、编者一并带入；同一句可连续添加多位学者的注。" }));
     form.appendChild(this.field("注文", this.contentInput, { required: true }));
   }
   afterBuild() {
@@ -3237,6 +3290,8 @@ var AddCommentaryModal = class extends FormModal {
         passageId,
         author: trimStr(this.authorInput.value),
         book: trimStr(this.bookInput.value),
+        bookAuthor: trimStr(this.bookAuthorInput.value),
+        editor: trimStr(this.editorInput.value),
         publisher: trimStr(this.publisherInput.value),
         year: trimStr(this.yearInput.value),
         page: trimStr(this.pageInput.value),
@@ -3484,7 +3539,7 @@ function buildExportPayload(data, scopeInput = {}, options = {}) {
     format: DATABASE_EXPORT_FORMAT,
     formatVersion: DATABASE_FORMAT_VERSION,
     exportedAt: now.toISOString(),
-    source: { pluginId: "yuandian-workbench", pluginVersion: trimStr(options.pluginVersion) || "1.6.0" },
+    source: { pluginId: "yuandian-workbench", pluginVersion: trimStr(options.pluginVersion) || "1.7.0" },
     includes: { commentaries: includeCommentaries, notes: includeNotes },
     scope,
     counts: summarizeData(exportData),
@@ -3721,6 +3776,8 @@ function applyDatabaseImport(currentData, incomingData, mode = "merge", options 
     commentary.passageId,
     commentary.author,
     commentary.book || "",
+    commentary.bookAuthor || "",
+    commentary.editor || "",
     commentary.publisher || "",
     commentary.year || "",
     commentary.page || "",
@@ -3734,6 +3791,8 @@ function applyDatabaseImport(currentData, incomingData, mode = "merge", options 
       targetPassageId,
       incomingCommentary.author,
       incomingCommentary.book || "",
+      incomingCommentary.bookAuthor || "",
+      incomingCommentary.editor || "",
       incomingCommentary.publisher || "",
       incomingCommentary.year || "",
       incomingCommentary.page || "",
@@ -3749,6 +3808,8 @@ function applyDatabaseImport(currentData, incomingData, mode = "merge", options 
       passageId: targetPassageId,
       author: incomingCommentary.author,
       book: incomingCommentary.book || "",
+      bookAuthor: incomingCommentary.bookAuthor || "",
+      editor: incomingCommentary.editor || "",
       publisher: incomingCommentary.publisher || "",
       year: incomingCommentary.year || "",
       page: incomingCommentary.page || "",
@@ -4327,9 +4388,13 @@ function formatCommentaryBlock(commentary) {
   const author = clean2(commentary?.author);
   const book = clean2(commentary?.book);
   const details = [];
+  const bookAuthor = clean2(commentary?.bookAuthor);
+  const editor = clean2(commentary?.editor);
   const publisher = clean2(commentary?.publisher);
   const year = clean2(commentary?.year);
   const page = clean2(commentary?.page);
+  if (bookAuthor) details.push(`作者：${bookAuthor}`);
+  if (editor) details.push(`编者：${editor}`);
   if (publisher) details.push(`出版社：${publisher}`);
   if (year) details.push(`出版时间：${year}`);
   if (page) details.push(`页码：${page}`);
@@ -4563,9 +4628,9 @@ function richEditorField(label, control) {
   );
 }
 var SCOPE_TITLES = {
-  all: "检索全部：原典 + 注（含出处：人名、书名、出版社、出版时间、页码）+ 按（含日期、主题）；结果保留整张句卡",
+  all: "检索全部：原典 + 注（含出处：人名、书名、作者、编者、出版社、出版时间、页码）+ 按（含日期、主题）；结果保留整张句卡",
   original: "只检索原典原文；结果中收起注与按",
-  commentary: "只检索注文与出处（人名、书名、出版社、出版时间、页码）；结果只列命中的注",
+  commentary: "只检索注文与出处（人名、书名、作者、编者、出版社、出版时间、页码）；结果只列命中的注",
   note: "只检索自己的按（含日期、项目主题）；结果只列命中的按"
 };
 function defaultState() {
@@ -5017,7 +5082,7 @@ var WorkbenchView = class extends import_obsidian4.ItemView {
         action: "add-commentary",
         dataset: { passageId: passage.id },
         cls: "yd-card-action",
-        title: "为这一句添加注（人名、书名、出版社、出版时间、页码）",
+        title: "为这一句添加注（人名、书名、作者、编者、出版社、出版时间、页码）",
         ariaLabel: "添加注"
       }),
       actionButton({
@@ -5153,6 +5218,20 @@ var WorkbenchView = class extends import_obsidian4.ItemView {
         sourceEl.appendChild(bookEl);
       } else {
         sourceEl.appendChild(h("span", { cls: "yd-missing", text: "书名待补" }));
+      }
+      if (commentary.bookAuthor) {
+        sourceEl.appendChild(h("span", { cls: "yd-dot", text: "·" }));
+        const bookAuthorEl = h("span", { cls: "yd-source-author" });
+        bookAuthorEl.append("作者 ");
+        appendHighlighted(bookAuthorEl, commentary.bookAuthor, terms);
+        sourceEl.appendChild(bookAuthorEl);
+      }
+      if (commentary.editor) {
+        sourceEl.appendChild(h("span", { cls: "yd-dot", text: "·" }));
+        const editorEl = h("span", { cls: "yd-source-editor" });
+        editorEl.append("编者 ");
+        appendHighlighted(editorEl, commentary.editor, terms);
+        sourceEl.appendChild(editorEl);
       }
       sourceEl.appendChild(h("span", { cls: "yd-dot", text: "·" }));
       if (commentary.publisher) {
@@ -5391,6 +5470,8 @@ var WorkbenchView = class extends import_obsidian4.ItemView {
     const draft = this.editing.draft;
     const authorInput = this.bindDraftField(inlineInput("注者人名", draft.author, { placeholder: "如：王弼、朱熹" }), "author");
     const bookInput = this.bindDraftField(inlineInput("书名", draft.book, { placeholder: "如：老子道德经注" }), "book");
+    const bookAuthorInput = this.bindDraftField(inlineInput("作者", draft.bookAuthor, { placeholder: "如：老子、庄子" }), "bookAuthor");
+    const editorInput = this.bindDraftField(inlineInput("编者", draft.editor, { placeholder: "如：楼宇烈、陈鼓应" }), "editor");
     const publisherInput = this.bindDraftField(inlineInput("出版社", draft.publisher, { placeholder: "如：中华书局" }), "publisher");
     const yearInput = this.bindDraftField(inlineInput("出版时间（年）", draft.year, { placeholder: "如：2011" }), "year");
     const pageInput = this.bindDraftField(inlineInput("页码", draft.page, { placeholder: "如：12 或 12–13" }), "page");
@@ -5399,6 +5480,8 @@ var WorkbenchView = class extends import_obsidian4.ItemView {
       inputs: {
         author: authorInput,
         book: bookInput,
+        bookAuthor: bookAuthorInput,
+        editor: editorInput,
         publisher: publisherInput,
         year: yearInput
       },
@@ -5424,6 +5507,12 @@ var WorkbenchView = class extends import_obsidian4.ItemView {
           editorField("注者（人名）", authorInput, { required: true }),
           editorField("书名", bookInput),
           editorField("出版社", publisherInput)
+        ),
+        h(
+          "div",
+          { cls: "yd-editor-grid is-two" },
+          editorField("作者", bookAuthorInput),
+          editorField("编者", editorInput)
         ),
         h(
           "div",
@@ -5506,6 +5595,8 @@ var WorkbenchView = class extends import_obsidian4.ItemView {
         ...editorStateFrom(commentary.content, commentary.marks),
         author: commentary.author || "",
         book: commentary.book || "",
+        bookAuthor: commentary.bookAuthor || "",
+        editor: commentary.editor || "",
         publisher: commentary.publisher || "",
         year: commentary.year || "",
         page: commentary.page || ""
@@ -5622,6 +5713,8 @@ var WorkbenchView = class extends import_obsidian4.ItemView {
         id: editing.itemId,
         author: draft.author,
         book: draft.book,
+        bookAuthor: draft.bookAuthor,
+        editor: draft.editor,
         publisher: draft.publisher,
         year: draft.year,
         page: draft.page,
@@ -5881,7 +5974,7 @@ var WorkbenchView = class extends import_obsidian4.ItemView {
     if (!commentary) return;
     const ok = await confirmAction(this.app, {
       title: "删除这条注？",
-      message: `将删除 ${commentary.author} 的注及出处信息（书名、出版社、出版时间、页码）。`,
+      message: `将删除 ${commentary.author} 的注及出处信息（书名、作者、编者、出版社、出版时间、页码）。`,
       detail: excerpt(commentary.content, 90),
       confirmLabel: "删除注"
     });

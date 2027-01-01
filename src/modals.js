@@ -869,6 +869,8 @@ export class AddCommentaryModal extends FormModal {
 
     this.authorInput = makeInput('', { placeholder: '如：王弼、朱熹', ariaLabel: '注者人名' });
     this.bookInput = makeInput('', { placeholder: '如：老子道德经注', ariaLabel: '书名' });
+    this.bookAuthorInput = makeInput('', { placeholder: '如：老子、庄子', ariaLabel: '作者' });
+    this.editorInput = makeInput('', { placeholder: '如：楼宇烈、陈鼓应', ariaLabel: '编者' });
     this.publisherInput = makeInput('', { placeholder: '如：中华书局', ariaLabel: '出版社' });
     this.yearInput = makeInput('', { placeholder: '如：2011', ariaLabel: '出版时间（年）' });
     this.pageInput = makeInput('', { placeholder: '如：12 或 12–13', ariaLabel: '页码' });
@@ -878,6 +880,8 @@ export class AddCommentaryModal extends FormModal {
       inputs: {
         author: this.authorInput,
         book: this.bookInput,
+        bookAuthor: this.bookAuthorInput,
+        editor: this.editorInput,
         publisher: this.publisherInput,
         year: this.yearInput,
       },
@@ -897,11 +901,19 @@ export class AddCommentaryModal extends FormModal {
       h(
         'div',
         { cls: 'yd-field-row' },
+        this.field('作者', this.bookAuthorInput),
+        this.field('编者', this.editorInput),
+      ),
+    );
+    form.appendChild(
+      h(
+        'div',
+        { cls: 'yd-field-row' },
         this.field('出版时间（年）', this.yearInput, { hint: '只填年份即可，如 2011；可后补' }),
         this.field('页码', this.pageInput),
       ),
     );
-    form.appendChild(h('div', { cls: 'yd-help', text: '输入注者、书名、出版社或出版时间时，下方会按已有注联想出处，点选候选项才填入，不会自动预填。书名、出版社、出版时间、页码可先留空，工作台会明确标为“待补”；同一句可连续添加多位学者的注。' }));
+    form.appendChild(h('div', { cls: 'yd-help', text: '输入注者、书名、作者、编者、出版社或出版时间时，下方会按已有注联想出处，点选候选项才填入，不会自动预填。书名、出版社、出版时间、页码可先留空，工作台会明确标为“待补”；作者、编者是可选的补充信息，留空不显示，也不标“待补”，点选组合候选时会把已有记录里填过的作者、编者一并带入；同一句可连续添加多位学者的注。' }));
     form.appendChild(this.field('注文', this.contentInput, { required: true }));
   }
 
@@ -916,6 +928,8 @@ export class AddCommentaryModal extends FormModal {
         passageId,
         author: trimStr(this.authorInput.value),
         book: trimStr(this.bookInput.value),
+        bookAuthor: trimStr(this.bookAuthorInput.value),
+        editor: trimStr(this.editorInput.value),
         publisher: trimStr(this.publisherInput.value),
         year: trimStr(this.yearInput.value),
         page: trimStr(this.pageInput.value),

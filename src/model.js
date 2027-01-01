@@ -120,6 +120,8 @@ export function normalizeData(raw) {
         passageId: trimStr(item.passageId),
         author: trimStr(item.author),
         book: trimStr(item.book),
+        bookAuthor: trimStr(item.bookAuthor),
+        editor: trimStr(item.editor),
         publisher: trimStr(item.publisher),
         year: trimStr(item.year),
         page: trimStr(item.page),
@@ -655,6 +657,8 @@ export function addCommentary(data, input = {}) {
     passageId: passage.id,
     author,
     book: normalizeBookName(input.book),
+    bookAuthor: trimStr(input.bookAuthor),
+    editor: trimStr(input.editor),
     publisher: trimStr(input.publisher),
     year: trimStr(input.year),
     page: trimStr(input.page),
@@ -668,7 +672,7 @@ export function addCommentary(data, input = {}) {
   return commentary;
 }
 
-export function updateCommentary(data, { id, author, book, publisher, year, page, content, marks } = {}) {
+export function updateCommentary(data, { id, author, book, bookAuthor, editor, publisher, year, page, content, marks } = {}) {
   const commentary = data.commentaries.find((item) => item.id === id);
   if (!commentary) throw new Error('找不到要修改的注');
   const nextAuthor = trimStr(author);
@@ -687,6 +691,10 @@ export function updateCommentary(data, { id, author, book, publisher, year, page
   if (!nextContent) throw new Error('请填写注文');
   commentary.author = nextAuthor;
   commentary.book = normalizeBookName(book);
+  // bookAuthor（所据书目的作者）与 editor（所据书目的编者）是可选的补充信息：
+  // 调用方没传（undefined）时保留原值，传空字符串才清空，避免旧调用路径误擦已有内容。
+  commentary.bookAuthor = bookAuthor === undefined ? (commentary.bookAuthor || '') : trimStr(bookAuthor);
+  commentary.editor = editor === undefined ? (commentary.editor || '') : trimStr(editor);
   commentary.publisher = trimStr(publisher);
   commentary.year = trimStr(year);
   commentary.page = trimStr(page);
@@ -767,7 +775,16 @@ export function deleteNote(data, { id } = {}) {
 }
 
 export function commentaryHaystack(commentary) {
-  return [commentary.content, commentary.author, commentary.book, commentary.publisher, commentary.year, commentary.page]
+  return [
+    commentary.content,
+    commentary.author,
+    commentary.book,
+    commentary.bookAuthor,
+    commentary.editor,
+    commentary.publisher,
+    commentary.year,
+    commentary.page,
+  ]
     .join('\n')
     .toLocaleLowerCase();
 }

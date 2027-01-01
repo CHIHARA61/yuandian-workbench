@@ -3,6 +3,7 @@ import {
   SOURCE_FIELDS,
   SOURCE_FIELD_LABELS,
   buildSourceIndex,
+  comboFieldWrites,
   getSourceSuggestions,
 } from './source-suggest.js';
 import { closeOtherOverlays, setOverlayCloser } from './suggest-overlay.js';
@@ -16,19 +17,24 @@ setOverlayCloser('source', () => {
 });
 
 /**
- * 给四个出处输入框挂上「已有出处」联想面板。
+ * 给六个出处输入框（注者、书名、作者、编者、出版社、出版时间）挂上「已有出处」联想面板。
  *
  * - 只出候选：输入、聚焦、上下键都不会改动任何输入框；点选或 Enter 确认后才把值写入。
- * - 完整组合候选一次填满四项；单字段候选只填当前字段（标「仅填…」）。
+ * - 完整组合候选一次填满核心四项，并把候选里已填的作者、编者一并填入；候选没有记录作者或编者时
+ *   不擦掉用户已填的内容。单字段候选只填当前字段（标「仅填…」）。
  * - 注者、书名在还没输入、仅聚焦时给出最近使用过的前 5 个值（标「最近使用 · 仅填…」），选了同样只填当前字段。
  * - 选完单个注者后，如果这位注者有过完整出处，面板顺势换成他的作者-书名-出版社-出版时间组合，接着选书或版次即可。
  * - 选完单个书名后同理：一本书的注者跟着书走，面板顺势换成以这本书为准的完整组合（书名、注者、出版社、出版时间），
  *   同一本书的不同版次并列保留。
+ * - 作者、编者也是出处的一部分：输入它们会按已有注匹配组合，组合候选里会标出「作者 …」「编者 …」。
  * - 面板挂在 body 上固定定位，不被弹窗或原地编辑区的滚动容器裁切。
  * - 同一时间只在页面上保留一个联想面板：新挂上的实例会先销毁旧实例。
  *
  * @param {{
- *   inputs: { author: HTMLInputElement, book: HTMLInputElement, publisher: HTMLInputElement, year: HTMLInputElement },
+ *   inputs: {
+ *     author: HTMLInputElement, book: HTMLInputElement, bookAuthor: HTMLInputElement, editor: HTMLInputElement,
+ *     publisher: HTMLInputElement, year: HTMLInputElement,
+ *   },
  *   getCommentaries: () => Array<object>,
  *   limit?: number,
  * }} options
@@ -147,7 +153,7 @@ export function attachSourceSuggestions(options = {}) {
     applying = true;
     try {
       if (item.kind === 'combo') {
-        for (const field of SOURCE_FIELDS) writeValue(inputs[field], item.values[field]);
+        for (const { field, value } of comboFieldWrites(item.values)) writeValue(inputs[field], value);
       } else {
         writeValue(inputs[item.field], item.value);
       }
@@ -166,6 +172,20 @@ export function attachSourceSuggestions(options = {}) {
   };
 
   const makeComboRow = (item, i) => {
+    const sub = [];
+    const sep = () => h('span', { cls: 'yd-suggest-sep', text: '·', attrs: { 'aria-hidden': 'true' } });
+    if (item.values.bookAuthor) {
+      sub.push(h('span', { cls: 'yd-suggest-book-author', text: `作者 ${item.values.bookAuthor}` }));
+      sub.push(sep());
+    }
+    if (item.values.editor) {
+      sub.push(h('span', { cls: 'yd-suggest-editor', text: `编者 ${item.values.editor}` }));
+      sub.push(sep());
+    }
+    sub.push(h('span', { cls: 'yd-suggest-publisher', text: item.values.publisher }));
+    sub.push(sep());
+    sub.push(h('span', { cls: 'yd-suggest-year', text: item.values.year }));
+    if (item.count > 1) sub.push(h('span', { cls: 'yd-suggest-count', text: `用过 ${item.count} 次` }));
     const row = h(
       'div',
       {
@@ -177,6 +197,8 @@ export function attachSourceSuggestions(options = {}) {
           'data-kind': 'combo',
           'data-author': item.values.author,
           'data-book': item.values.book,
+          'data-book-author': item.values.bookAuthor || '',
+          'data-editor': item.values.editor || '',
           'data-publisher': item.values.publisher,
           'data-year': item.values.year,
           'data-index': i,
@@ -192,14 +214,7 @@ export function attachSourceSuggestions(options = {}) {
           h('span', { cls: 'yd-suggest-sep', text: '·', attrs: { 'aria-hidden': 'true' } }),
           h('span', { cls: 'yd-suggest-book', text: `《${item.values.book}》` }),
         ),
-        h(
-          'div',
-          { cls: 'yd-suggest-sub' },
-          h('span', { cls: 'yd-suggest-publisher', text: item.values.publisher }),
-          h('span', { cls: 'yd-suggest-sep', text: '·', attrs: { 'aria-hidden': 'true' } }),
-          h('span', { cls: 'yd-suggest-year', text: item.values.year }),
-          item.count > 1 ? h('span', { cls: 'yd-suggest-count', text: `用过 ${item.count} 次` }) : null,
-        ),
+        h('div', { cls: 'yd-suggest-sub' }, sub),
       ),
     );
     return row;

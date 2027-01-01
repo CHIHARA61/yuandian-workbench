@@ -109,9 +109,9 @@ function richEditorField(label, control) {
 }
 
 const SCOPE_TITLES = {
-  all: '检索全部：原典 + 注（含出处：人名、书名、出版社、出版时间、页码）+ 按（含日期、主题）；结果保留整张句卡',
+  all: '检索全部：原典 + 注（含出处：人名、书名、作者、编者、出版社、出版时间、页码）+ 按（含日期、主题）；结果保留整张句卡',
   original: '只检索原典原文；结果中收起注与按',
-  commentary: '只检索注文与出处（人名、书名、出版社、出版时间、页码）；结果只列命中的注',
+  commentary: '只检索注文与出处（人名、书名、作者、编者、出版社、出版时间、页码）；结果只列命中的注',
   note: '只检索自己的按（含日期、项目主题）；结果只列命中的按',
 };
 
@@ -607,7 +607,7 @@ export class WorkbenchView extends ItemView {
         action: 'add-commentary',
         dataset: { passageId: passage.id },
         cls: 'yd-card-action',
-        title: '为这一句添加注（人名、书名、出版社、出版时间、页码）',
+        title: '为这一句添加注（人名、书名、作者、编者、出版社、出版时间、页码）',
         ariaLabel: '添加注',
       }),
       actionButton({
@@ -746,6 +746,20 @@ export class WorkbenchView extends ItemView {
         sourceEl.appendChild(bookEl);
       } else {
         sourceEl.appendChild(h('span', { cls: 'yd-missing', text: '书名待补' }));
+      }
+      if (commentary.bookAuthor) {
+        sourceEl.appendChild(h('span', { cls: 'yd-dot', text: '·' }));
+        const bookAuthorEl = h('span', { cls: 'yd-source-author' });
+        bookAuthorEl.append('作者 ');
+        appendHighlighted(bookAuthorEl, commentary.bookAuthor, terms);
+        sourceEl.appendChild(bookAuthorEl);
+      }
+      if (commentary.editor) {
+        sourceEl.appendChild(h('span', { cls: 'yd-dot', text: '·' }));
+        const editorEl = h('span', { cls: 'yd-source-editor' });
+        editorEl.append('编者 ');
+        appendHighlighted(editorEl, commentary.editor, terms);
+        sourceEl.appendChild(editorEl);
       }
       sourceEl.appendChild(h('span', { cls: 'yd-dot', text: '·' }));
       if (commentary.publisher) {
@@ -995,6 +1009,8 @@ export class WorkbenchView extends ItemView {
     const draft = this.editing.draft;
     const authorInput = this.bindDraftField(inlineInput('注者人名', draft.author, { placeholder: '如：王弼、朱熹' }), 'author');
     const bookInput = this.bindDraftField(inlineInput('书名', draft.book, { placeholder: '如：老子道德经注' }), 'book');
+    const bookAuthorInput = this.bindDraftField(inlineInput('作者', draft.bookAuthor, { placeholder: '如：老子、庄子' }), 'bookAuthor');
+    const editorInput = this.bindDraftField(inlineInput('编者', draft.editor, { placeholder: '如：楼宇烈、陈鼓应' }), 'editor');
     const publisherInput = this.bindDraftField(inlineInput('出版社', draft.publisher, { placeholder: '如：中华书局' }), 'publisher');
     const yearInput = this.bindDraftField(inlineInput('出版时间（年）', draft.year, { placeholder: '如：2011' }), 'year');
     const pageInput = this.bindDraftField(inlineInput('页码', draft.page, { placeholder: '如：12 或 12–13' }), 'page');
@@ -1003,6 +1019,8 @@ export class WorkbenchView extends ItemView {
       inputs: {
         author: authorInput,
         book: bookInput,
+        bookAuthor: bookAuthorInput,
+        editor: editorInput,
         publisher: publisherInput,
         year: yearInput,
       },
@@ -1028,6 +1046,12 @@ export class WorkbenchView extends ItemView {
           editorField('注者（人名）', authorInput, { required: true }),
           editorField('书名', bookInput),
           editorField('出版社', publisherInput),
+        ),
+        h(
+          'div',
+          { cls: 'yd-editor-grid is-two' },
+          editorField('作者', bookAuthorInput),
+          editorField('编者', editorInput),
         ),
         h(
           'div',
@@ -1113,6 +1137,8 @@ export class WorkbenchView extends ItemView {
         ...editorStateFrom(commentary.content, commentary.marks),
         author: commentary.author || '',
         book: commentary.book || '',
+        bookAuthor: commentary.bookAuthor || '',
+        editor: commentary.editor || '',
         publisher: commentary.publisher || '',
         year: commentary.year || '',
         page: commentary.page || '',
@@ -1240,6 +1266,8 @@ export class WorkbenchView extends ItemView {
         id: editing.itemId,
         author: draft.author,
         book: draft.book,
+        bookAuthor: draft.bookAuthor,
+        editor: draft.editor,
         publisher: draft.publisher,
         year: draft.year,
         page: draft.page,
@@ -1525,7 +1553,7 @@ export class WorkbenchView extends ItemView {
     if (!commentary) return;
     const ok = await confirmAction(this.app, {
       title: '删除这条注？',
-      message: `将删除 ${commentary.author} 的注及出处信息（书名、出版社、出版时间、页码）。`,
+      message: `将删除 ${commentary.author} 的注及出处信息（书名、作者、编者、出版社、出版时间、页码）。`,
       detail: excerpt(commentary.content, 90),
       confirmLabel: '删除注',
     });

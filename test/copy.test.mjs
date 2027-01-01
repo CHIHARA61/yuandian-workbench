@@ -66,6 +66,42 @@ test('复制单条原典、注、按：缺失的属性省略，不写占位字�
   assert.equal(formatCommentaryCopy({ author: '某人', book: '', publisher: '', year: '', page: '', content: 'x' }).includes('待补'), false);
 });
 
+test('注的作者、编者：已填写入出处细节，未填省略，不写占位字', () => {
+  assert.equal(
+    formatCommentaryCopy({
+      author: '郭庆藩',
+      book: '庄子集释',
+      bookAuthor: '庄周',
+      editor: '王孝鱼',
+      publisher: '中华书局',
+      year: '2012',
+      page: '5',
+      content: '注文。',
+    }),
+    '【注】\n郭庆藩《庄子集释》，作者：庄周，编者：王孝鱼，出版社：中华书局，出版时间：2012，页码：5\n注文。',
+  );
+  assert.equal(
+    formatCommentaryCopy({ author: '郭庆藩', book: '庄子集释', bookAuthor: '庄周', editor: '', publisher: '', year: '', page: '', content: '注文。' }),
+    '【注】\n郭庆藩《庄子集释》，作者：庄周\n注文。',
+  );
+  assert.equal(
+    formatCommentaryCopy({ author: '郭庆藩', book: '庄子集释', bookAuthor: '', editor: '王孝鱼', publisher: '', year: '', page: '', content: '注文。' }),
+    '【注】\n郭庆藩《庄子集释》，编者：王孝鱼\n注文。',
+  );
+  assert.equal(
+    formatCommentaryCopy({ author: '郭庆藩', book: '庄子集释', bookAuthor: '', editor: '', publisher: '', year: '', page: '', content: '注文。' }),
+    '【注】\n郭庆藩《庄子集释》\n注文。',
+  );
+  const card = {
+    passage: { id: 'p1', work: '道德经', chapter: '第一章', sentenceNo: 1 },
+    readings: [{ id: 'r1', text: '道可道，非常道。', edition: { name: '王弼本' } }],
+    commentaries: [{ id: 'c1', author: '郭庆藩', book: '庄子集释', bookAuthor: '庄周', editor: '王孝鱼', content: '注文。' }],
+    notes: [],
+  };
+  const copied = formatCardCopy(card);
+  assert.ok(copied.includes('郭庆藩《庄子集释》，作者：庄周，编者：王孝鱼\n注文。'), '句块复制带上作者、编者');
+});
+
 test('句块复制：标题、全部版本与出处、注的全部出处字段、按的日期主题都包含', () => {
   const card = {
     passage: { id: 'p1', work: '道德经', chapter: '第一章', sentenceNo: 1 },
